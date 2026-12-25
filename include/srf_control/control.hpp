@@ -77,13 +77,18 @@ class Control {
   [[nodiscard]] virtual std::vector<std::shared_ptr<StateInterface>> export_state_interfaces() = 0;
   [[nodiscard]] virtual std::vector<std::shared_ptr<CommandInterface>> export_command_interfaces() = 0;
 
-  virtual bool read(double time, double period) = 0;
+  virtual bool read(double time, double period) = 0;  // false = 장치를 못 읽었다 (선이 빠졌다 …)
   virtual bool write(double time, double period) = 0;
+
+  // 마지막 read() 의 결과 (아직 안 읽었으면 false). read() 를 부르는 쪽 (ControlManager · ControllerManagerNode) 이 적고 컨트롤러가 본다 (ControllerContext::hardware)
+  [[nodiscard]] bool read_ok() const { return read_ok_.load(); }
+  void set_read_ok(bool ok) { read_ok_.store(ok); }
 
   [[nodiscard]] const ControlInfo& info() const { return info_; }
 
  private:
   ControlInfo info_;
+  std::atomic<bool> read_ok_{false};
 };
 
 using ControlFactory = std::function<std::unique_ptr<Control>()>;

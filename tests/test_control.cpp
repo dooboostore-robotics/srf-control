@@ -71,6 +71,7 @@ class MockArmSystem final : public srf_control::Control {
 
   bool read(double time, double period) override {
     (void)time;
+    if (fail_read.load()) return false;
     left_angle_ += wheel_left_command_->get() * period;
     right_angle_ += wheel_right_command_->get() * period;
     // 실기 엔코더처럼 바퀴 위치가 제어 주기보다 드물게 바뀔 수 있다 (encoder_every 주기마다)
@@ -117,6 +118,7 @@ class MockArmSystem final : public srf_control::Control {
 
  public:
   std::atomic<int> encoder_every{1};
+  std::atomic<bool> fail_read{false};  // 선이 빠진 장치
 
  private:
 };
@@ -286,12 +288,49 @@ SRF_TEST(control_manager_jsb_jtc_and_switch) {
   CHECK(manager.state_of("arm_command_controller") ==
         srf_control::ControllerManagerNode::State::Inactive);
 
-  // JTC를 내리고 forward controller를 켜면 수동 토픽이 하드웨어로 간다.
+  // JTC를 내리고 forward controller를 켜면 수동 토픽이 하드웨어로 간다. 가던 궤적도, 기다리던 궤적도 성공이 아니라 취소로 끝난다
+  auto slow = goal;
+  for (auto& point : slow.trajectory.points) point.positions[0] += 0.5, point.time_from_start *= 15.0;
+  const auto running = client.send_goal(slow), waiting = client.send_goal(slow);
+  CHECK(wait_until([&] { return hardware->command("joint1") > 0.52; }, 3.0));
   CHECK(manager.switch_controller({"arm_command_controller"}, {"joint_trajectory_controller"}, 1));
+  for (const auto& stopped : {running, waiting}) {
+    const auto cut = stopped->result(2.0);
+    CHECK(cut.status == srf_engine::GoalStatus::Canceled);
+    CHECK(cut.result.has_value());
+    if (cut.result.has_value())
+      CHECK_EQ(srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL,
+               std::any_cast<srf_engine::msgs::control::FollowJointTrajectoryResult>(cut.result).error_code);
+  }
   srf_engine::msgs::JointState command;
   command.name = {"joint1", "joint2", "joint3", "joint4"};
   command.position = {0.11, 0.22, 0.33, 0.44};
   monitor.publish("arm_joint_command", command);
   CHECK(wait_until([&] { return std::abs(hardware->command("joint1") - 0.11) < 1e-6; }, 2.0));
   CHECK(wait_until([&] { return std::abs(hardware->command("joint4") - 0.44) < 1e-6; }, 2.0));
+  // 다시 켜면 새 궤적은 끝까지 간다
+  CHECK(manager.switch_controller({"joint_trajectory_controller"}, {"arm_command_controller"}, 1));
+  CHECK(client.send_goal(goal)->result(5.0).status == srf_engine::GoalStatus::Succeeded);
+
+  // 하드웨어를 못 읽으면 (선이 빠졌다) 가던 궤적도 기다리던 궤적도 취소로 끝나고, 돌아와도 이어 가지 않는다
+  const auto moving = client.send_goal(slow), queued = client.send_goal(slow);
+  CHECK(wait_until([&] { return hardware->command("joint1") > 0.52; }, 3.0));
+  hardware->fail_read = true;
+  for (const auto& stopped : {moving, queued}) {
+    const auto cut = stopped->result(1.0);
+    CHECK(cut.status == srf_engine::GoalStatus::Canceled);
+    CHECK(cut.result.has_value());
+    if (cut.result.has_value())
+      CHECK_EQ(srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL,
+               std::any_cast<srf_engine::msgs::control::FollowJointTrajectoryResult>(cut.result).error_code);
+  }
+  CHECK(client.send_goal(goal)->result(1.0).status == srf_engine::GoalStatus::Rejected);  // 끊긴 동안의 새 궤적
+  const double stopped_at = hardware->command("joint1");
+  hardware->fail_read = false;
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK(std::abs(hardware->command("joint1") - stopped_at) < 1e-6);
+  // 바퀴와 새 궤적은 사람 손 없이 바로 된다
+  monitor.publish("cmd_vel", drive, srf_engine::QOS_COMMAND);
+  CHECK(wait_until([&] { return std::abs(hardware->wheel_command("left") - 4.0) < 1e-6; }, 0.3));
+  CHECK(client.send_goal(goal)->result(5.0).status == srf_engine::GoalStatus::Succeeded);
 }

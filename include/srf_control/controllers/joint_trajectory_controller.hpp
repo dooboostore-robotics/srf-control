@@ -64,6 +64,7 @@ class JointTrajectoryController final : public Controller {
   std::vector<double> desired_;
   std::vector<double> hold_;  // 궤적이 없을 때 유지할 목표 (측정값이 아니라 마지막 목표)
   std::atomic<bool> active_{false};
+  std::atomic<bool> hardware_ok_{false};  // 지난 update() 때 장치를 읽고 있었나. 아니면 목표를 받지 않는다
   std::atomic<bool> running_{false};
   std::atomic<bool> done_{false};
   std::atomic<double> progress_{0.0};

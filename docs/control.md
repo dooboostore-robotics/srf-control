@@ -1,3 +1,5 @@
+English · [한국어](control_KO.md)
+
 # control — hardware control layer (ros2_control equivalent)
 
 > **In one line**: a scaled-down ros2_control made of `Control`, which exposes a piece of hardware as **named values (state/command interfaces)**; **controllers (`Controller`)**, which read and write those values every cycle; and **`ControllerManagerNode` / `ControlManager`**, which connect the two and manage lifecycle, conflicts and timing.
@@ -7,13 +9,15 @@
 - When **attaching real devices to SRF**, such as motor boards, arms or wheels — implement a single `Control` and you get the joint state broadcaster, trajectory execution, differential drive and manual command controllers as-is.
 - When the same joints must **switch between trajectory execution (JTC) and manual control (forward)** (`switch_controller`).
 
+Parts, threads and the course of one cycle and one trajectory: [architecture](architecture.md).
+
 ## Components at a glance
 
 | Name | What it does | Docs |
 |---|---|---|
 | `Control` | Hardware adapter — exports interfaces, `read()` · `write()` | This document |
 | `ControlManager` | Real-time loop that runs several `Control`s, **each with its own read/write period** (+ control hook) | This document |
-| `ControllerManagerNode` | Node. Loads, configures, activates and switches controllers; `update()` loop; 4 services | This document |
+| `ControllerManagerNode` | Node. Loads, configures, activates and switches controllers; `update()` loop; 5 services | This document |
 | `JointStateBroadcaster` | position (+velocity, effort) state → `joint_states` | [joint_state_broadcaster.md](joint_state_broadcaster.md) |
 | `JointTrajectoryController` | `FollowJointTrajectory` action → interpolated position commands | [`joint_trajectory_controller.hpp`](../include/srf_control/controllers/joint_trajectory_controller.hpp) |
 | `ForwardCommandController` | `JointState` topic → position commands as-is | [`forward_command_controller.hpp`](../include/srf_control/controllers/forward_command_controller.hpp) |
@@ -107,13 +111,13 @@ With simulated time the loop has no thread: it runs in the thread that advances 
 
 | Function | Description |
 |---|---|
-| `add(control, name, read_period, write_period)` | Any time. If already running, calls `on_init` · `on_activate` right away. Returns `false` on a duplicate name, `read_period ≤ 0`, `write_period < 0` or a failed activation |
+| `add(control, name, read_period, write_period)` | Any time. If already running, calls `on_init` · `on_activate` right away. Returns `false` on an empty or duplicate name, `read_period ≤ 0`, `write_period < 0` or a failed `on_init` / `on_activate` |
 | `remove(name)` | Any time. If running, calls `on_deactivate` first. The owner of a `Control` removes it before destroying it |
-| `set_control_hook(hook, period)` | Calls `hook(time, period)` every `period` (between read and write) |
-| `start(run_loop = true)` | Calls `on_init({name, "control", "srf"})` · `on_activate` on every Control. Starts the thread if `run_loop` |
+| `set_control_hook(hook, period)` | Calls `hook(time, period)` every `period` (between read and write). Call it before `start()`: once started, or with `period ≤ 0`, the call does nothing |
+| `start(run_loop = true)` | Calls `on_init({name, "control", "srf"})` · `on_activate` on every Control. Starts the loop if `run_loop`. Returns `false` if already started, or if a Control fails (the ones already activated are deactivated again) |
 | `poll(time)` | Runs one iteration (for tests with `run_loop=false`). Returns the failure count |
 | `stop()` | Stops the thread, calls `on_deactivate` in reverse order |
-| `read_failures()` · `write_failures()` · `hook_failures()` · `missed()` | Counts of `false` returns and exceptions; count of missed deadlines |
+| `read_failures()` · `write_failures()` · `hook_failures()` · `missed()` | Counts of `false` returns and exceptions; count of missed deadlines. The result of the last `read()` is `Control::read_ok()`, which controllers can ask (`context().hardware`) |
 
 When a deadline is missed, it does not run the backlog in a burst; the next deadline is set to "now + period".
 
@@ -129,9 +133,10 @@ stateDiagram-v2
   Active --> Inactive: switch_controller stop<br/>(on_deactivate)
   Inactive --> Finalized: node destroyed (on_cleanup)
   Active --> Finalized: node destroyed (on_deactivate → on_cleanup)
+  Unconfigured --> Finalized: node destroyed (on_cleanup)
 ```
 
-The constructor runs **load → configure** for each name in `controller_plugins`, then activates all controllers with `<name>.auto_activate` (default `true`) in one `switch_controller(start, {}, strict)`. If load or configure fails, the constructor throws.
+The constructor runs **load → configure** for each name in `controller_plugins`, then activates all controllers with `<name>.auto_activate` (default `true`) in one `switch_controller(start, {}, strict)`. If load or configure fails, the constructor throws; if an activation fails, it only logs a warning.
 
 ### Command interface claims
 
@@ -169,7 +174,7 @@ The messages are in srf-engine (`srf_engine::msgs::controller_manager_msgs`, `sr
 
 | Name | Type | Default | Validation | Description |
 |---|---|---|---|---|
-| `update_rate` | double | `50.0` | > 0 | Loop rate in owned mode (Hz); controller `period` = 1/value |
+| `update_rate` | double | `50.0` | > 0 | Loop rate in owned mode (Hz); controller `period` = 1/value. Changing it at run time restarts the timer at the new rate. Not used in external mode |
 | `hardware.plugin` (ro) | string | `""` | Required in owned mode | Name registered in `ControlRegistry` |
 | `hardware.name` (ro) | string | `"controller_manager_hardware"` | | `ControlInfo.name` |
 | `controller_plugins` (ro) | string[] | `[]` | | List of controller **names** to load at startup |
@@ -201,8 +206,11 @@ All names are prefixed with the controller name (`<name>.`). (ro) = read-only af
 | `command_timeout` | `0.5` (s, > 0) | Older commands are treated as zero velocity |
 | `jump_threshold` | `1.0` (rad, > 0) | A larger wheel position change in one cycle is not integrated |
 | `odom_publish_rate` | `20.0` (Hz, > 0) | |
-| `publish_tf` | `false` | Also publish `odom` → base TF |
-| `pose_covariance_diagonal`, `twist_covariance_diagonal` | `[0.001, 0.001, 1e6, 1e6, 1e6, 0.01]` | 6 non-negative values |
+| `enable_odom` | `true` | Publish `odom_topic`; can be switched at run time |
+| `publish_tf` | `false` | Also publish `odom` → base TF; can be switched at run time |
+| `pose_covariance_diagonal`, `twist_covariance_diagonal` | `[0.001, 0.001, 1e6, 1e6, 1e6, 0.01]` | 6 non-negative values. While the wheels stand still, x, y and yaw of the twist are published as `1e-6` |
+
+The published velocity is the distance since the wheel positions last changed divided by the time since then, so wheel positions that arrive less often than the control cycle do not make it jump. After 0.3 s without a change it is zero.
 
 **JointTrajectoryController**
 
@@ -213,6 +221,17 @@ All names are prefixed with the controller name (`<name>.`). (ro) = read-only af
 | `state_topic` | `<name>/state` | Desired / actual / error, about 10 Hz |
 | `command_topic` (ro) | `""` | If set, commands are published there as `JointState` (`QOS_COMMAND`) and no command interface is claimed, e.g. to feed a ForwardCommandController |
 | `goal_time_tolerance` | `0.5` (s, ≥ 0) | Extra time after the trajectory before it counts as finished |
+| `enable_state` | `true` | Publish `state_topic`; can be switched at run time |
+| `enable_command` | `true` | Publish `command_topic`; can be switched at run time. Only declared when `command_topic` is set |
+
+- Positions are interpolated linearly between the points. Until the time of the first point, the command is the first point itself, so start a trajectory at the current position.
+- A goal is refused while the controller is not active. An empty trajectory, a missing joint, a wrong number of positions or a time that goes back ends with `INVALID_TRAJECTORY`.
+- **Arrival is not checked**: the action ends with `SUCCESSFUL` when the duration plus the parameter `goal_time_tolerance` has passed. `path_tolerance`, `goal_tolerance` and `goal_time_tolerance` in the goal are not used.
+- Goals run one after another: a new goal waits until the running one has ended. Cancel the running one first to replace it.
+- Cancel: the arm holds the position it has at that moment.
+- Deactivated (`switch_controller` stop) with goals running or waiting: they end as canceled with `INVALID_GOAL`. ros2_controllers gives the same code, but the status aborted.
+- Before the first `read()` that returns `true`, the pose is unknown: the controller commands nothing and refuses goals. Then it holds the pose it reads.
+- Hardware lost (`read()` returns `false`, e.g. the cable is out): the running and the waiting goals end the same way, and new ones are refused. When the hardware is back, the controller holds the position the arm has then and takes new goals at once; the old trajectory is not resumed. ros2_control deactivates the controllers instead, until someone activates them again. The other controllers here keep running: `DiffDriveController` follows the next `cmd_vel`.
 
 **ForwardCommandController**
 
@@ -270,6 +289,8 @@ controls.stop();   // first, before the nodes and devices go
 ### Writing your own Control
 
 ```cpp
+#include "srf_control/control.hpp"
+
 class ArmSystem final : public srf_control::Control {
  public:
   ArmSystem() {
@@ -299,7 +320,7 @@ Derive from `Controller` and implement `update()` · `type()` (and, if needed, `
 | Hardware | `hardware_interface::SystemInterface` + URDF `<ros2_control>` tag | `Control` + `ControlRegistry` (owned) or pass `Control&` directly. No URDF tag |
 | Interface values | Handles (loaned interfaces) | Shared `shared_ptr` + atomic |
 | Controller type names | `joint_trajectory_controller/JointTrajectoryController` … | **Same** |
-| Services | list / load / configure / switch / unload / list_hardware … | **4: list · load · configure · switch** |
+| Services | list / load / configure / switch / unload / list_hardware … | **5: list_controllers · list_controller_types · load · configure · switch** |
 | Claims | Interfaces are loaned to the active controller (others cannot access them) | Only name conflicts are checked at activation. Every controller can see every interface |
 | Lifecycle | rclcpp_lifecycle (cleanup can return to unconfigured) | 4 states, cleanup only on destruction, no unload |
 | Per-hardware rate | A single update_rate (recent versions have per-hardware rates) | Per-Control read/write periods via ControlManager |

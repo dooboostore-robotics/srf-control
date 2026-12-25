@@ -1,3 +1,5 @@
+English · [한국어](joint_state_broadcaster_KO.md)
+
 # joint_state_broadcaster — joint state publishing
 
 > **In one line**: collects the hardware's `<joint>/position` state interfaces (plus `velocity` · `effort` if present) and publishes them on `joint_states` (`sensor_msgs/JointState`) on every update.
@@ -35,8 +37,9 @@ flowchart LR
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `type` | string | — | `joint_state_broadcaster/JointStateBroadcaster` |
+| `type` (ro) | string | (required) | `joint_state_broadcaster/JointStateBroadcaster` |
 | `joints` (ro) | string[] | `[]` | Empty means all position interfaces |
+| `enable_joint_states` | bool | `true` | Publish `joint_states`; can be switched at run time |
 
 ### State / command interfaces
 
@@ -47,9 +50,14 @@ flowchart LR
 ## Usage example
 
 ```cpp
-{"controller_plugins", std::vector<std::string>{"joint_state_broadcaster", /* … */}},
-{"joint_state_broadcaster.type", std::string("joint_state_broadcaster/JointStateBroadcaster")},
-// omit joints and both arm and wheel joints are published
+#include "srf_control/nodes/controller_manager_node.hpp"
+
+// the parameters of the ControllerManagerNode
+std::map<std::string, srf_engine::ParamValue> parameters = {
+    {"controller_plugins", std::vector<std::string>{"joint_state_broadcaster", /* … */}},
+    {"joint_state_broadcaster.type", std::string("joint_state_broadcaster/JointStateBroadcaster")},
+    // omit joints and both arm and wheel joints are published
+};
 ```
 
 ## Similarities and differences with ROS 2 ros2_control

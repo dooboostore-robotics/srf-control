@@ -17,6 +17,7 @@ namespace srf_control {
 struct ControllerContext {
   srf_engine::Node* node = nullptr;
   std::string name;
+  const Control* hardware = nullptr;  // read_ok(): 장치를 읽고 있는가
   std::map<std::string, std::shared_ptr<StateInterface>> state_interfaces;
   std::map<std::string, std::shared_ptr<CommandInterface>> command_interfaces;
 

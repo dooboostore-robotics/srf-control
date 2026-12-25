@@ -76,7 +76,7 @@ ControllerManagerNode::ControllerManagerNode(srf_engine::Context& context, std::
     command_interfaces_[command->name()] = command;
   }
   // 컨트롤러를 활성화하기 전에 한 번 읽어 실제 상태를 채운다 (JTC가 0을 hold하지 않게).
-  (void)hardware_->read(now(), 1.0 / update_rate_.value());
+  hardware_->set_read_ok(hardware_->read(now(), 1.0 / update_rate_.value()));
 
   configure_controllers();
   update_timer_ = create_timer(1.0 / update_rate_.value(), [this] { update(); });
@@ -248,6 +248,7 @@ bool ControllerManagerNode::load_controller(const std::string& controller_name) 
   entry->context = std::make_unique<ControllerContext>();
   entry->context->node = this;
   entry->context->name = controller_name;
+  entry->context->hardware = hardware_;
   entry->context->state_interfaces = state_interfaces_;
   entry->context->command_interfaces = command_interfaces_;
   if (!entry->controller->on_init(*entry->context)) {
@@ -393,7 +394,7 @@ void ControllerManagerNode::update() {
   }
   const double time = now();
   const double period = 1.0 / update_rate_.value();
-  hardware_->read(time, period);
+  hardware_->set_read_ok(hardware_->read(time, period));
   for (auto& entry : entries_) {
     if (entry->state == State::Active) {
       entry->controller->update(time, period);

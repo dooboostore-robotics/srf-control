@@ -57,7 +57,7 @@ bool JointTrajectoryController::on_init(ControllerContext& context) {
                                                       srf_engine::msgs::control::FollowJointTrajectoryResult>>(
       *context.node, action_name,
       [this](Handle& handle) { return execute(handle); },
-      [this](const srf_engine::msgs::control::FollowJointTrajectoryGoal&) { return active_.load(); });
+      [this](const srf_engine::msgs::control::FollowJointTrajectoryGoal&) { return active_.load() && hardware_ok_.load(); });
   actual_.assign(joints_.size(), 0.0);
   desired_.assign(joints_.size(), 0.0);
   return true;
@@ -69,6 +69,7 @@ bool JointTrajectoryController::on_configure() {
 }
 
 bool JointTrajectoryController::on_activate() {
+  hardware_ok_.store(context().hardware->read_ok());
   active_.store(true);
   apply_hold();
   return true;
@@ -76,8 +77,7 @@ bool JointTrajectoryController::on_activate() {
 
 bool JointTrajectoryController::on_deactivate() {
   active_.store(false);
-  running_.store(false);
-  done_.store(true);
+  running_.store(false);  // done_ 은 그대로: execute() 가 다 간 것과 구별한다
   apply_hold();
   return true;
 }
@@ -102,10 +102,11 @@ std::vector<std::string> JointTrajectoryController::command_interface_names() co
 
 void JointTrajectoryController::apply_hold() {
   std::lock_guard<std::mutex> lock(mutex_);
+  running_.store(false);  // hold_ 와 한 번에: 사이에 update() 가 끼면 옛 hold_ 를 쓴다. done_ 은 그대로: execute() 가 다 간 것과 구별한다
   hold_.resize(commands_.size());
   for (std::size_t i = 0; i < commands_.size(); ++i) {
     hold_[i] = states_[i]->get();
-    if (command_topic_.value().empty()) commands_[i]->set(hold_[i]);
+    if (hardware_ok_.load() && command_topic_.value().empty()) commands_[i]->set(hold_[i]);  // 못 읽는 동안의 상태 (켠 직후의 0 …) 는 명령이 아니다
   }
 }
 
@@ -215,6 +216,14 @@ void JointTrajectoryController::update(double time, double period) {
       publish_state(time, desired_, actual_, false);
       return;
     }
+    // 장치를 못 읽는 동안 (켠 직후 · 끊겼을 때) 과 읽기 시작한 첫 번: 가던 궤적을 버리고 (execute() 가 취소로 끝낸다) 지금 자세를 쥔다. 이어 가면 그새 처지거나 옮겨진 팔이 튄다.
+    //   ros2_control 은 컨트롤러를 끄고 사람이 다시 켠다 — 여기서는 켜 둔다: 새 목표는 돌아오면 바로 받는다
+    const bool ok = context().hardware->read_ok();
+    if (!ok || !hardware_ok_.load()) {
+      if (running_.exchange(false)) context().node->logger().warn("joint_trajectory_controller: 하드웨어가 끊겨 가던 궤적을 취소한다");
+      hold_ = actual_;
+    }
+    hardware_ok_.store(ok);
     if (!running_.load()) {
       // 궤적이 없을 때는 hold_ 위치를 유지한다. 측정값(actual)을 계속 목표로 넣으면
       // 중력으로 처진 위치가 곧 새 목표가 되어 조금씩 내려앉는다(래칫).
@@ -224,7 +233,7 @@ void JointTrajectoryController::update(double time, double period) {
                                                       std::min(actual_.size(), commands_.size())));
       }
       // 토픽 모드는 궤적이 없을 때 아무것도 안 낸다 — forward controller 가 마지막 명령을 쥐고, 다른 mux 입력 (손 조작) 을 덮지 않는다
-      if (command_topic_.value().empty()) write_command(time, hold_);
+      if (ok && command_topic_.value().empty()) write_command(time, hold_);
       desired_ = hold_;
       publish_state(time, desired_, actual_, false);
       return;
@@ -237,8 +246,8 @@ void JointTrajectoryController::update(double time, double period) {
                                                 : 1.0);
     finished = elapsed >= trajectory_.duration + goal_time_tolerance_.value();
     if (finished) {
+      done_.store(true);  // running_ 보다 먼저 (execute() 는 running_ 을 먼저 읽는다)
       running_.store(false);
-      done_.store(true);
       // 완료 후에는 "궤적의 마지막 목표"를 유지한다 (측정값 아님).
       hold_.resize(commands_.size());
       for (std::size_t i = 0; i < hold_.size() && i < trajectory_.positions.size(); ++i) {
@@ -291,11 +300,17 @@ srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController
   double last_feedback = -1e18;
   while (!done_.load()) {
     if (handle.is_cancel_requested()) {
-      running_.store(false);
-      done_.store(true);
       apply_hold();
+      done_.store(true);
       result.error_code = srf_engine::msgs::control::FollowJointTrajectoryResult::SUCCESSFUL;
       result.error_string = "canceled";
+      return result;
+    }
+    if ((!running_.load() || !active_.load()) && !done_.load()) {  // 가던 중이나 시작 전에 controller 가 꺼졌거나 하드웨어가 끊겼다
+      running_.store(false);
+      handle.request_cancel();  // 상태 = 취소. code · 글은 ros2_controllers 와 같고 상태만 다르다 (거기는 aborted, 우리 액션 서버는 결과를 담아 abort 하지 못한다)
+      result.error_code = srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL;
+      result.error_string = active_.load() ? "Current goal cancelled: hardware connection lost." : "Current goal cancelled during deactivate transition.";
       return result;
     }
     const double current = context().node->now();

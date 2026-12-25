@@ -150,12 +150,13 @@ std::size_t ControlManager::poll(double time) {
     if (time + 1e-9 < entry.next_read) {
       continue;
     }
+    bool ok = false;
     try {
-      if (!entry.control->read(time, entry.read_period)) {
-        ++read_failures_;
-        ++failures;
-      }
+      ok = entry.control->read(time, entry.read_period);
     } catch (...) {
+    }
+    entry.control->set_read_ok(ok);
+    if (!ok) {
       ++read_failures_;
       ++failures;
     }
