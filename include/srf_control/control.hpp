@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include "srf_engine/plugin.hpp"
+
 // ros2_control 의 hardware_interface 자리. hardware_interface라는 ROS2 이름 대신 역할 기준으로 둔다.
 //   Control: 하드웨어 하나(로봇 팔, 보드)의 control 인터페이스.
 //   StateInterface/CommandInterface: joint1/position 같은 이름의 값 하나.
@@ -91,27 +93,6 @@ class Control {
   std::atomic<bool> read_ok_{false};
 };
 
-using ControlFactory = std::function<std::unique_ptr<Control>()>;
-
-class ControlRegistry {
- public:
-  void add(const std::string& type, ControlFactory factory) { factories_[type] = std::move(factory); }
-  [[nodiscard]] std::unique_ptr<Control> create(const std::string& type) const {
-    const auto it = factories_.find(type);
-    return it == factories_.end() ? nullptr : it->second();
-  }
-  [[nodiscard]] bool contains(const std::string& type) const { return factories_.count(type) != 0; }
-  [[nodiscard]] std::vector<std::string> names() const {
-    std::vector<std::string> result;
-    for (const auto& [type, factory] : factories_) {
-      (void)factory;
-      result.push_back(type);
-    }
-    return result;
-  }
-
- private:
-  std::map<std::string, ControlFactory> factories_;
-};
+using ControlRegistry = srf_engine::PluginRegistry<Control>;
 
 }  // namespace srf_control

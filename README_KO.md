@@ -79,7 +79,7 @@ int main() {
 
 | 헤더 | 내용 |
 |---|---|
-| `srf_control/control.hpp` | `Control`(하드웨어 인터페이스), `StateInterface`, `CommandInterface`, `ControlRegistry` |
+| `srf_control/control.hpp` | `Control`(하드웨어 인터페이스), `StateInterface`, `CommandInterface`, `ControlRegistry`(이름 → 만드는 함수, srf-engine 의 [`PluginRegistry`](https://github.com/dooboostore-robotics/srf-engine/blob/main/docs/plugins_KO.md)) |
 | `srf_control/control_manager.hpp` | `ControlManager` — 읽기 · 쓰기 루프 — [문서](docs/control_KO.md#controlmanager) |
 | `srf_control/controller.hpp` | `Controller`, `ControllerRegistry`, `builtin_controllers()` |
 | `srf_control/nodes/controller_manager_node.hpp` | `ControllerManagerNode` — [문서](docs/control_KO.md#controllermanagernode) |

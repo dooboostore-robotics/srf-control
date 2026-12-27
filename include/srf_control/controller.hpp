@@ -63,28 +63,7 @@ class Controller {
   }
 };
 
-using ControllerFactory = std::function<std::unique_ptr<Controller>()>;
-
-class ControllerRegistry {
- public:
-  void add(const std::string& type, ControllerFactory factory) { factories_[type] = std::move(factory); }
-  [[nodiscard]] std::unique_ptr<Controller> create(const std::string& type) const {
-    const auto it = factories_.find(type);
-    return it == factories_.end() ? nullptr : it->second();
-  }
-  [[nodiscard]] bool contains(const std::string& type) const { return factories_.count(type) != 0; }
-  [[nodiscard]] std::vector<std::string> names() const {
-    std::vector<std::string> result;
-    for (const auto& [type, factory] : factories_) {
-      (void)factory;
-      result.push_back(type);
-    }
-    return result;
-  }
-
- private:
-  std::map<std::string, ControllerFactory> factories_;
-};
+using ControllerRegistry = srf_engine::PluginRegistry<Controller>;
 
 // JSB, JTC, forward command controller를 등록해 돌려준다.
 ControllerRegistry builtin_controllers();

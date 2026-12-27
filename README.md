@@ -79,7 +79,7 @@ Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-fam
 
 | Header | Contents |
 |---|---|
-| `srf_control/control.hpp` | `Control` (hardware interface), `StateInterface`, `CommandInterface`, `ControlRegistry` |
+| `srf_control/control.hpp` | `Control` (hardware interface), `StateInterface`, `CommandInterface`, `ControlRegistry` (name → factory, srf-engine's [`PluginRegistry`](https://github.com/dooboostore-robotics/srf-engine/blob/main/docs/plugins.md)) |
 | `srf_control/control_manager.hpp` | `ControlManager` — the read / write loop — [docs](docs/control.md#controlmanager) |
 | `srf_control/controller.hpp` | `Controller`, `ControllerRegistry`, `builtin_controllers()` |
 | `srf_control/nodes/controller_manager_node.hpp` | `ControllerManagerNode` — [docs](docs/control.md#controllermanagernode) |
