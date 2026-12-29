@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "srf_engine/plugin.hpp"
+#include "srf_engine/plugin/plugin_registry.hpp"
 
 // ros2_control 의 hardware_interface 자리. hardware_interface라는 ROS2 이름 대신 역할 기준으로 둔다.
 //   Control: 하드웨어 하나(로봇 팔, 보드)의 control 인터페이스.
