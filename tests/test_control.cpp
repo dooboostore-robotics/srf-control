@@ -16,6 +16,7 @@
 #include "srf_engine/node.hpp"
 #include "srf_engine/qos.hpp"
 
+#include "srf_control/controllers/joint_trajectory_controller.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -333,4 +334,168 @@ SRF_TEST(control_manager_jsb_jtc_and_switch) {
   monitor.publish("cmd_vel", drive, srf_engine::QOS_COMMAND);
   CHECK(wait_until([&] { return std::abs(hardware->wheel_command("left") - 4.0) < 1e-6; }, 0.3));
   CHECK(client.send_goal(goal)->result(5.0).status == srf_engine::GoalStatus::Succeeded);
+}
+
+namespace {
+
+using srf_engine::msgs::control::FollowJointTrajectoryGoal;
+using srf_engine::msgs::control::FollowJointTrajectoryResult;
+using TrajectoryClient = srf_engine::ActionClient<FollowJointTrajectoryGoal, srf_engine::msgs::control::FollowJointTrajectoryFeedback, FollowJointTrajectoryResult>;
+
+// 사람 곁의 팔: 앱이 물려받아 바꾸는 것 전부
+class CarefulController final : public srf_control::JointTrajectoryController {
+ protected:
+  std::string refusal(const FollowJointTrajectoryGoal& goal) const override { return goal.trajectory.points.at(0).positions.at(0) > 0.9 ? "too far for " + joints().at(0) : std::string(); }
+  bool newest_only() const override { return true; }
+  bool needs_sender() const override { return true; }
+};
+
+template <class Trajectory>
+struct OneJoint {  // joint1 하나를 Trajectory 로 움직이는 App
+  explicit OneJoint(srf_engine::Context::Options options = {}) : context(std::move(options)) {
+    srf_control::ControlRegistry hardware_registry;
+    hardware_registry.add("test/MockArmSystem", [this] {
+      auto system = std::make_unique<MockArmSystem>();
+      hardware = system.get();
+      return system;
+    });
+    auto controllers = srf_control::builtin_controllers();
+    controllers.add("joint_trajectory_controller/JointTrajectoryController", [] { return std::make_unique<Trajectory>(); });
+    manager = std::make_unique<srf_control::ControllerManagerNode>(context, "controller_manager",
+                                                                   std::map<std::string, srf_engine::ParamValue>{{"update_rate", 100.0},
+                                                                                                                 {"hardware.plugin", std::string("test/MockArmSystem")},
+                                                                                                                 {"controller_plugins", std::vector<std::string>{"arm"}},
+                                                                                                                 {"arm.type", std::string("joint_trajectory_controller/JointTrajectoryController")},
+                                                                                                                 {"arm.joints", std::vector<std::string>{"joint1"}},
+                                                                                                                 {"arm.goal_time_tolerance", 0.0}},
+                                                                   hardware_registry, controllers);
+  }
+  double at() const { return hardware->command("joint1"); }
+  srf_engine::Context context;
+  MockArmSystem* hardware = nullptr;
+  std::unique_ptr<srf_control::ControllerManagerNode> manager;
+};
+
+FollowJointTrajectoryGoal one_point(double to, double seconds, const char* joint = "joint1") {
+  FollowJointTrajectoryGoal goal;
+  goal.trajectory.joint_names = {joint};
+  goal.trajectory.points.resize(1);
+  goal.trajectory.points[0].positions = {to}, goal.trajectory.points[0].time_from_start = seconds;
+  return goal;
+}
+
+std::string said(const srf_engine::ActionResult& outcome) {
+  const auto* result = std::any_cast<FollowJointTrajectoryResult>(&outcome.result);
+  return result == nullptr ? "no result" : std::to_string(result->error_code) + " " + result->error_string;
+}
+
+void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+}  // namespace
+
+// 거절한 목표는 까닭과 함께 실패로 끝나고 (성공이 아니다) 관절에 아무 명령도 안 간다
+SRF_TEST(joint_trajectory_controller_refuses_what_the_app_refuses) {
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  const auto refused = client.send_goal(one_point(1.0, 0.1))->result(5.0);
+  CHECK(refused.status == srf_engine::GoalStatus::Aborted);
+  CHECK_EQ(std::string("-1 too far for joint1"), said(refused));
+  CHECK(client.send_goal(one_point(0.3, 0.1, "nobody"))->result(5.0).status == srf_engine::GoalStatus::Aborted);  // a joint that it does not have
+  CHECK(arm.at() == 0.0);
+  CHECK(client.send_goal(one_point(0.3, 0.1))->result(5.0).status == srf_engine::GoalStatus::Succeeded);
+}
+
+// 첫 점이 나중이면 그때까지 지금 자리에서 고르게 간다 (ros2_controllers 처럼): 바로 시키면 빠르기도 길도 부탁한 것이 아니다
+SRF_TEST(joint_trajectory_controller_takes_its_time_to_the_first_point) {
+  OneJoint<srf_control::JointTrajectoryController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  for (const double to : {0.8, 0.2}) {
+    const double from = arm.at();
+    const auto began = std::chrono::steady_clock::now();
+    const auto handle = client.send_goal(one_point(to, 1.0));
+    double most = 0.0;
+    while (handle->status() == srf_engine::GoalStatus::Accepted) {
+      const double t = std::min(1.0, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+      most = std::max(most, std::abs(arm.at() - (from + (to - from) * t)));
+      sleep_ms(5);
+    }
+    CHECK(most < 0.08);  // 0.1 s 늦은 만큼
+    CHECK_NEAR(to, arm.at(), 1e-9);
+  }
+}
+
+// 새 목표가 앞의 것을 대신한다: 줄을 서지 않고, 명령은 끊기지 않고 이어진다
+SRF_TEST(joint_trajectory_controller_newest_goal_takes_over) {
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  std::vector<decltype(client.send_goal({}))> steps;
+  double before = arm.at(), jump = 0.0;
+  const auto watch = [&](int ms) {
+    for (int i = 0; i < ms / 2; ++i, sleep_ms(2)) jump = std::max(jump, std::abs(arm.at() - before)), before = arm.at();
+  };
+  for (int i = 1; i <= 5; ++i) steps.push_back(client.send_goal(one_point(0.1 * i, 0.4))), watch(100);  // 0.25 rad/s 쯤씩, 걸음보다 자주
+  CHECK(steps.back()->result(2.0).status == srf_engine::GoalStatus::Succeeded);
+  CHECK_NEAR(0.5, arm.at(), 1e-9);
+  CHECK(jump < 0.03);
+  for (std::size_t i = 0; i + 1 < steps.size(); ++i) {
+    const auto old = steps[i]->result(1.0);
+    CHECK(old.status == srf_engine::GoalStatus::Canceled);
+    CHECK_EQ(std::string("-1 Current goal cancelled due to new incoming action."), said(old));
+  }
+  // 한꺼번에 쌓인 것은 맨 뒤 것만 간다. 멈추기는 모두에게 바로
+  for (int i = 0; i < 4; ++i) steps.push_back(client.send_goal(one_point(0.5 - 0.1 * i, 2.0)));
+  sleep_ms(200);
+  const double moving = arm.at();
+  CHECK(moving < 0.499);
+  client.cancel_all_goals();
+  sleep_ms(60);
+  const double stopped = arm.at();
+  sleep_ms(300);
+  CHECK(arm.at() == stopped && std::abs(stopped - moving) < 0.03);
+  // 새 목표가 거절되면 선다: 앞의 것도 이미 끝났다
+  const auto going = client.send_goal(one_point(0.0, 2.0));
+  sleep_ms(200);
+  CHECK(client.send_goal(one_point(1.0, 0.1))->result(1.0).status == srf_engine::GoalStatus::Aborted);
+  const double held = arm.at();
+  sleep_ms(200);
+  CHECK(going->result(1.0).status == srf_engine::GoalStatus::Canceled && arm.at() == held && held > 0.1);
+}
+
+// 무게로 처진 팔: 모터 하나가 잠깐 조용했다 돌아올 때 잰 자리를 쥐면 그때마다 한 번 더 처진다
+SRF_TEST(joint_trajectory_controller_holds_what_the_app_holds_when_the_hardware_is_back) {
+  class Sagging final : public srf_control::JointTrajectoryController {
+    std::vector<double> held(const std::vector<double>& measured) const override { return {measured.at(0) + 0.1}; }
+  };
+  OneJoint<Sagging> arm;
+  arm.hardware->fail_read = true;
+  sleep_ms(100);
+  const double before = arm.at();
+  arm.hardware->fail_read = false;
+  CHECK(wait_until([&] { return std::abs(arm.at() - before) > 0.05; }));  // 이 모의 팔은 명령한 자리로 바로 가므로 잰 자리 + 0.1 이 보인다
+}
+
+// 보낸 App 이 사라지면 세울 사람이 없다: 선다. 기본은 끝까지 간다
+SRF_TEST(joint_trajectory_controller_stops_when_its_sender_is_gone) {
+  const auto left_alone = [](auto& arm) {
+    srf_engine::Context::Options there;
+    there.name = there.network.name = "sender";
+    there.network.security = false, there.network.add_server("127.0.0.1", arm.context.peer_network()->port());
+    {
+      srf_engine::Context sender(there);
+      TrajectoryClient client(sender, "arm/follow_joint_trajectory");
+      CHECK(wait_until([&] { return !sender.services().owners("arm/follow_joint_trajectory/send_goal").empty(); }));
+      CHECK(client.send_goal(one_point(0.8, 1.0))->accepted());
+      sleep_ms(300);
+    }
+    const double gone_at = arm.at();
+    sleep_ms(1200);
+    return std::pair(gone_at, arm.at());
+  };
+  srf_engine::Context::Options here;
+  here.name = here.network.name = "arms", here.network.security = false, here.network.host = "127.0.0.1", here.network.port = 0;
+  OneJoint<CarefulController> careful(here);
+  const auto [gone, end] = left_alone(careful);
+  CHECK(gone > 0.05 && gone < 0.6 && end < gone + 0.1);
+  OneJoint<srf_control::JointTrajectoryController> plain(here);
+  CHECK_NEAR(0.8, left_alone(plain).second, 1e-9);
 }

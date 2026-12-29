@@ -13,8 +13,9 @@
 namespace srf_control {
 
 // control joint_trajectory_controller 흉내.
-//   FollowJointTrajectory 액션으로 궤적을 받아 update()에서 위치 command interface로 보간해 쓴다.
-class JointTrajectoryController final : public Controller {
+//   FollowJointTrajectory 액션으로 궤적을 받아 update()에서 위치 command interface로 보간해 쓴다. 첫 점이 나중이면 그때까지 지금 자리에서 고르게 간다
+//   앱마다 다른 것은 물려받아 바꾼다 (protected 의 virtual). 그 클래스를 이 type 이름으로 레지스트리에 다시 add 해서 넘긴다
+class JointTrajectoryController : public Controller {
  public:
   ~JointTrajectoryController() override;
 
@@ -29,6 +30,15 @@ class JointTrajectoryController final : public Controller {
   [[nodiscard]] std::string type() const override {
     return "joint_trajectory_controller/JointTrajectoryController";
   }
+
+ protected:
+  [[nodiscard]] const std::vector<std::string>& joints() const { return joints_; }
+  // 목표가 가기 전에 한 번 (한계 · 빠르기 · 충돌 …): 빈 글이면 가고, 아니면 그 까닭으로 거절한다 (INVALID_GOAL)
+  [[nodiscard]] virtual std::string refusal(const srf_engine::msgs::control::FollowJointTrajectoryGoal& /*goal*/) const { return {}; }
+  // 지금 세우면 쥘 자리, joints() 차례. 첫 점까지의 길도 여기서 시작한다. 무게로 처지는 팔은 명령한 자리를 준다: 잰 자리를 쥐면 한 번 더 처진다
+  [[nodiscard]] virtual std::vector<double> held(const std::vector<double>& measured) const { return measured; }
+  [[nodiscard]] virtual bool newest_only() const { return false; }   // 새 목표가 앞의 것을 대신한다 (ros2_controllers 처럼). 아니면 차례로 돈다
+  [[nodiscard]] virtual bool needs_sender() const { return false; }  // 다른 App 이 보낸 목표는 그 App 과 끊기면 취소한다. 팔처럼 세울 사람이 없으면 안 되는 것에
 
  private:
   using Handle = srf_engine::ServerGoalHandle<srf_engine::msgs::control::FollowJointTrajectoryGoal,
@@ -48,6 +58,7 @@ class JointTrajectoryController final : public Controller {
   void publish_state(double time, const std::vector<double>& desired,
                      const std::vector<double>& actual, bool force);
   srf_engine::msgs::control::FollowJointTrajectoryResult execute(Handle& handle);
+  srf_engine::msgs::control::FollowJointTrajectoryResult replaced(Handle& handle);  // 새 목표가 왔다
 
   std::vector<std::string> joints_;
   std::vector<std::shared_ptr<CommandInterface>> commands_;

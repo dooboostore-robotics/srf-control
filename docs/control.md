@@ -214,6 +214,15 @@ The published velocity is the distance since the wheel positions last changed di
 
 **JointTrajectoryController**
 
+An app can derive from it, register its class under `joint_trajectory_controller/JointTrajectoryController` in the `ControllerRegistry` and give that registry to `ControllerManagerNode`:
+
+| Virtual function | Default | Description |
+|---|---|---|
+| `refusal(goal)` | `""` | Why this goal must not run. A reason ends it as aborted with `INVALID_GOAL` |
+| `held(measured)` | `measured` | Where to stand when the arm stops, and where a trajectory starts from. For motors that hang below their target |
+| `newest_only()` | `false` | A new goal takes the place of the running one, as in ros2_controllers |
+| `needs_sender()` | `false` | The goal is canceled when the App that sent it is gone |
+
 | Name | Default | Description |
 |---|---|---|
 | `joints` (ro) | `[]` (required) | Controlled joints |
@@ -224,11 +233,12 @@ The published velocity is the distance since the wheel positions last changed di
 | `enable_state` | `true` | Publish `state_topic`; can be switched at run time |
 | `enable_command` | `true` | Publish `command_topic`; can be switched at run time. Only declared when `command_topic` is set |
 
-- Positions are interpolated linearly between the points. Until the time of the first point, the command is the first point itself, so start a trajectory at the current position.
+- Positions are interpolated linearly between the points. When the first point is later than 0 s, the arm goes from where it is to that point in that time. A first point at 0 s is commanded at once, so it must be the current position.
 - A goal is refused while the controller is not active. An empty trajectory, a missing joint, a wrong number of positions or a time that goes back ends with `INVALID_TRAJECTORY`.
 - **Arrival is not checked**: the action ends with `SUCCESSFUL` when the duration plus the parameter `goal_time_tolerance` has passed. `path_tolerance`, `goal_tolerance` and `goal_time_tolerance` in the goal are not used.
-- Goals run one after another: a new goal waits until the running one has ended. Cancel the running one first to replace it.
-- Cancel: the arm holds the position it has at that moment.
+- Goals run one after another: a new goal waits until the running one has ended. Cancel the running one first to replace it. With `newest_only()` the new goal takes over from the position commanded last, and the one before ends as canceled with `INVALID_GOAL` (ros2_controllers: the same code, status aborted).
+- Cancel: the arm holds the position it has at that moment (`held()`).
+- When the App that sent the goal is gone, the goal goes on to its end. With `needs_sender()` it is canceled.
 - Deactivated (`switch_controller` stop) with goals running or waiting: they end as canceled with `INVALID_GOAL`. ros2_controllers gives the same code, but the status aborted.
 - Before the first `read()` that returns `true`, the pose is unknown: the controller commands nothing and refuses goals. Then it holds the pose it reads.
 - Hardware lost (`read()` returns `false`, e.g. the cable is out): the running and the waiting goals end the same way, and new ones are refused. When the hardware is back, the controller holds the position the arm has then and takes new goals at once; the old trajectory is not resumed. ros2_control deactivates the controllers instead, until someone activates them again. The other controllers here keep running: `DiffDriveController` follows the next `cmd_vel`.

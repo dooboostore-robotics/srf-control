@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Hardware control, moved out of [srf-engine](https://github.com/dooboostore-robotics/srf-engine) with its tests and docs: `Control`, `ControlManager`, `Controller`, `ControllerManagerNode`, `JointStateBroadcaster`, `JointTrajectoryController`, `ForwardCommandController`, `DiffDriveController` (were `srf_engine::control::`, headers `srf_engine/control/`; now `srf_control::`, headers `srf_control/`, `srf_control/nodes/` and `srf_control/controllers/`). Node names, topics, services, parameters and behaviour are unchanged. The service messages stay in srf-engine (`srf_engine::msgs::controller_manager_msgs`).
 - `ControlManager(context)`: the app owns the manager and hands it to its hardware nodes (it was `Context::controls()`; `set_time_source` is gone, the context's time source is always used).
+- `JointTrajectoryController` can be derived from: `refusal()` refuses a goal with a reason, `held()` says where to stand, `newest_only()` lets a new goal replace the running one, `needs_sender()` cancels a goal when the App that sent it is gone. Without them it behaves as before.
 
 ### Changed
 
@@ -18,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `JointTrajectoryController`: a trajectory whose first point is later than 0 s made the arm jump to that point at once. It now goes there in that time, as in ros2_controllers.
 - `JointTrajectoryController`: with a `Control` run by `ControlManager`, it took the joint positions before the first `read()`, 0, as the pose to hold, and pulled the arm to zero at start. It now commands nothing and refuses goals until the hardware has been read.
 - `JointTrajectoryController`: when the hardware cannot be read (`Control::read()` returns `false`, e.g. the cable is out) the running and the waiting goals end as canceled with `INVALID_GOAL`, and new ones are refused until it is back. The trajectory used to run on without the arm, and the arm jumped to it when the cable was back. New: `Control::read_ok()`, `ControllerContext::hardware`.
 - `JointTrajectoryController`: a goal that is running or waiting when the controller is deactivated ends as canceled with `INVALID_GOAL` (ros2_controllers: the same code, status aborted). The running one used to end as `SUCCESSFUL`, and the waiting one did not end until the controller was activated again.

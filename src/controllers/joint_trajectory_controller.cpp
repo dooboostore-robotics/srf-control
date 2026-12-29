@@ -103,9 +103,10 @@ std::vector<std::string> JointTrajectoryController::command_interface_names() co
 void JointTrajectoryController::apply_hold() {
   std::lock_guard<std::mutex> lock(mutex_);
   running_.store(false);  // hold_ 와 한 번에: 사이에 update() 가 끼면 옛 hold_ 를 쓴다. done_ 은 그대로: execute() 가 다 간 것과 구별한다
-  hold_.resize(commands_.size());
+  std::vector<double> measured;
+  for (const auto& state : states_) measured.push_back(state->get());
+  hold_ = held(measured);
   for (std::size_t i = 0; i < commands_.size(); ++i) {
-    hold_[i] = states_[i]->get();
     if (hardware_ok_.load() && command_topic_.value().empty()) commands_[i]->set(hold_[i]);  // 못 읽는 동안의 상태 (켠 직후의 0 …) 는 명령이 아니다
   }
 }
@@ -160,6 +161,11 @@ bool JointTrajectoryController::set_trajectory(
   }
   trajectory.duration = trajectory.times.empty() ? 0.0 : trajectory.times.back();
   std::lock_guard<std::mutex> lock(mutex_);
+  if (trajectory.times.front() > 0.0) {  // 첫 점까지도 길이다: 지금 자리에서 고르게
+    const auto from = held(actual_);
+    trajectory.times.insert(trajectory.times.begin(), 0.0);
+    for (std::size_t i = 0; i < joints_.size(); ++i) trajectory.positions[i].insert(trajectory.positions[i].begin(), from[i]);
+  }
   trajectory_ = std::move(trajectory);
   start_time_ = context().node->now();
   done_.store(false);
@@ -221,7 +227,7 @@ void JointTrajectoryController::update(double time, double period) {
     const bool ok = context().hardware->read_ok();
     if (!ok || !hardware_ok_.load()) {
       if (running_.exchange(false)) context().node->logger().warn("joint_trajectory_controller: 하드웨어가 끊겨 가던 궤적을 취소한다");
-      hold_ = actual_;
+      hold_ = held(actual_);
     }
     hardware_ok_.store(ok);
     if (!running_.load()) {
@@ -282,12 +288,39 @@ void JointTrajectoryController::publish_state(double time, const std::vector<dou
   context().node->publish(state_topic_.value(), std::move(message), srf_engine::QOS_DEFAULT);
 }
 
+srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController::replaced(Handle& handle) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (running_.exchange(false)) hold_ = desired_;  // 잰 자리가 아니라 명령한 자리에서 이어 간다: 걸음 사이가 안 끊긴다
+  }
+  handle.request_cancel();
+  srf_engine::msgs::control::FollowJointTrajectoryResult result;
+  result.error_code = srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL;
+  result.error_string = "Current goal cancelled due to new incoming action.";  // ros2_controllers 와 같다
+  return result;
+}
+
 srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController::execute(Handle& handle) {
+  if (newest_only() && action_->pending() > 0) return replaced(handle);
+  // shortcut: 목표가 온 뒤 여기까지의 짧은 틈에 끊긴 것은 모른다. 엔진이 연결된 App 을 물어볼 길을 내면 여기서 한 번 묻는다
+  const auto gone = std::make_shared<std::atomic<bool>>(false);  // 끊김 알림이 이 함수보다 늦게 돌아도 된다
+  std::shared_ptr<const srf_engine::detail::OriginGone> watching;
+  if (needs_sender() && handle.origin() != 0) watching = context().node->context().topics().on_origin_gone([gone, sender = handle.origin()](std::uint64_t app) {
+    if (app == sender) gone->store(true);
+  });
   srf_engine::msgs::control::FollowJointTrajectoryResult result;
   std::string error;
+  if (error = refusal(handle.goal()); !error.empty()) {
+    result.error_code = srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL;
+    result.error_string = error;
+    handle.abort();
+    context().node->logger().warn("joint_trajectory_controller: %s", error.c_str());
+    return result;
+  }
   if (!set_trajectory(handle.goal(), error)) {
     result.error_code = srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_TRAJECTORY;
     result.error_string = error;
+    handle.abort();  // 안 움직였는데 성공으로 끝나면 안 된다
     context().node->logger().warn("joint_trajectory_controller: %s", error.c_str());
     return result;
   }
@@ -299,6 +332,11 @@ srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController
                                     : handle.goal().trajectory.points.back().time_from_start);
   double last_feedback = -1e18;
   while (!done_.load()) {
+    if (gone->load() && !handle.is_cancel_requested()) {
+      handle.request_cancel();
+      context().node->logger().warn("joint_trajectory_controller: the App that sent the goal is gone, so it is canceled");
+    }
+    if (newest_only() && !handle.is_cancel_requested() && action_->pending() > 0) return replaced(handle);
     if (handle.is_cancel_requested()) {
       apply_hold();
       done_.store(true);
@@ -308,7 +346,7 @@ srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController
     }
     if ((!running_.load() || !active_.load()) && !done_.load()) {  // 가던 중이나 시작 전에 controller 가 꺼졌거나 하드웨어가 끊겼다
       running_.store(false);
-      handle.request_cancel();  // 상태 = 취소. code · 글은 ros2_controllers 와 같고 상태만 다르다 (거기는 aborted, 우리 액션 서버는 결과를 담아 abort 하지 못한다)
+      handle.request_cancel();  // 상태 = 취소. code · 글은 ros2_controllers 와 같고 상태만 다르다 (거기는 aborted)
       result.error_code = srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL;
       result.error_string = active_.load() ? "Current goal cancelled: hardware connection lost." : "Current goal cancelled during deactivate transition.";
       return result;

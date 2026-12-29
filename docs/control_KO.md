@@ -214,6 +214,15 @@ Active인 controller만 `update(time, period)`를 받는다. `time`은 노드 �
 
 **JointTrajectoryController**
 
+앱은 이 클래스를 상속해서 `ControllerRegistry` 에 `joint_trajectory_controller/JointTrajectoryController` 로 등록하고, 그 레지스트리를 `ControllerManagerNode` 에 넘길 수 있다:
+
+| 가상 함수 | 기본 | 설명 |
+|---|---|---|
+| `refusal(goal)` | `""` | 이 goal이 가면 안 되는 까닭. 까닭을 주면 `INVALID_GOAL`과 함께 aborted로 끝난다 |
+| `held(measured)` | `measured` | 팔이 멈출 때 서 있을 자리이자 궤적이 출발하는 자리. 모터가 목표보다 아래로 처지는 팔을 위한 것이다 |
+| `newest_only()` | `false` | 새 goal이 돌고 있는 goal의 자리를 대신한다. ros2_controllers와 같다 |
+| `needs_sender()` | `false` | goal을 보낸 App이 사라지면 goal을 취소한다 |
+
 | 이름 | 기본값 | 설명 |
 |---|---|---|
 | `joints` (ro) | `[]` (필수) | 제어할 관절 |
@@ -224,11 +233,12 @@ Active인 controller만 `update(time, period)`를 받는다. `time`은 노드 �
 | `enable_state` | `true` | `state_topic`을 낸다. 실행 중에 켜고 끌 수 있다 |
 | `enable_command` | `true` | `command_topic`을 낸다. 실행 중에 켜고 끌 수 있다. `command_topic`을 정했을 때만 선언된다 |
 
-- 점과 점 사이의 위치는 직선으로 보간한다. 첫 점의 시각이 되기 전까지는 첫 점 자체가 명령이므로, 궤적은 지금 자세에서 시작하게 만든다.
+- 점과 점 사이의 위치는 직선으로 보간한다. 첫 점이 0초보다 늦으면 팔은 지금 자리에서 그 점까지 그 시간 동안 간다. 0초의 첫 점은 바로 명령이 되므로 지금 자세여야 한다.
 - controller가 켜져 있지 않으면 goal을 거절한다. 빈 궤적, 빠진 관절, 개수가 맞지 않는 position, 거꾸로 가는 시간은 `INVALID_TRAJECTORY`로 끝난다.
 - **도착했는지는 보지 않는다**: 궤적 시간에 파라미터 `goal_time_tolerance`를 더한 시간이 지나면 `SUCCESSFUL`로 끝난다. goal 안의 `path_tolerance`, `goal_tolerance`, `goal_time_tolerance`는 쓰지 않는다.
-- goal은 하나씩 차례로 돈다. 새 goal은 돌고 있는 것이 끝날 때까지 기다린다. 바꾸려면 돌고 있는 것을 먼저 취소한다.
-- 취소: 팔은 그 순간의 자세를 유지한다.
+- goal은 하나씩 차례로 돈다. 새 goal은 돌고 있는 것이 끝날 때까지 기다린다. 바꾸려면 돌고 있는 것을 먼저 취소한다. `newest_only()`면 새 goal이 마지막으로 명령한 자리에서 이어받고, 앞의 것은 `INVALID_GOAL`과 함께 취소로 끝난다 (ros2_controllers는 코드는 같고 상태가 aborted다).
+- 취소: 팔은 그 순간의 자세를 유지한다 (`held()`).
+- goal을 보낸 App이 사라져도 goal은 끝까지 간다. `needs_sender()`면 취소된다.
 - goal이 돌거나 기다리는 중에 꺼지면(`switch_controller` stop): `INVALID_GOAL`과 함께 취소로 끝난다. ros2_controllers는 코드는 같지만 상태가 aborted다.
 - `read()`가 처음 `true`를 돌려주기 전에는 자세를 모른다. 그동안 controller는 아무 명령도 내지 않고 goal도 거절한다. 그 뒤에는 읽은 자세를 유지한다.
 - 하드웨어를 잃으면(`read()`가 `false`, 예: 케이블이 빠짐) 돌던 goal과 기다리던 goal이 같은 식으로 끝나고 새 goal은 거절된다. 하드웨어가 돌아오면 controller는 그때의 팔 자세를 유지하고 바로 새 goal을 받는다. 예전 궤적을 이어서 하지는 않는다. ros2_control은 이때 controller를 끄고 누가 다시 켜 줄 때까지 둔다. 여기의 다른 controller들은 계속 돈다: `DiffDriveController`는 다음 `cmd_vel`을 따른다.
