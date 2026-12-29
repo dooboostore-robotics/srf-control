@@ -2,7 +2,7 @@ English · [한국어](control_KO.md)
 
 # control — hardware control layer (ros2_control equivalent)
 
-> **In one line**: a scaled-down ros2_control made of `Control`, which exposes a piece of hardware as **named values (state/command interfaces)**; **controllers (`Controller`)**, which read and write those values every cycle; and **`ControllerManagerNode` / `ControlManager`**, which connect the two and manage lifecycle, conflicts and timing.
+> **In one line**: a scaled-down ros2_control made of `Control`, which exposes a piece of hardware as **named values (state/command interfaces)**; **controllers (`Controller`)**, which read and write those values every cycle; and **`ControllerManagerNode` / `DeviceManager`**, which connect the two and manage lifecycle, conflicts and timing.
 
 ## When to use
 
@@ -16,7 +16,7 @@ Parts, threads and the course of one cycle and one trajectory: [architecture](ar
 | Name | What it does | Docs |
 |---|---|---|
 | `Control` | Hardware adapter — exports interfaces, `read()` · `write()` | This document |
-| `ControlManager` | Real-time loop that runs several `Control`s, **each with its own read/write period** (+ control hook) | This document |
+| `DeviceManager` | Real-time loop that runs several `Control`s, **each with its own read/write period** (+ control hook) | This document |
 | `ControllerManagerNode` | Node. Loads, configures, activates and switches controllers; `update()` loop; 5 services | This document |
 | `JointStateBroadcaster` | position (+velocity, effort) state → `joint_states` | [joint_state_broadcaster.md](joint_state_broadcaster.md) |
 | `JointTrajectoryController` | `FollowJointTrajectory` action → interpolated position commands | [`joint_trajectory_controller.hpp`](../include/srf_control/controllers/joint_trajectory_controller.hpp) |
@@ -53,28 +53,17 @@ With `StateInterface` and `CommandInterface`, **the hardware and the controllers
 ## Control — hardware adapter
 
 ```cpp
-class Control {
-  virtual bool on_init(const ControlInfo& info);   // info = {name, type, group}
-  virtual bool on_activate();
-  virtual bool on_deactivate();
+class Control : public Device {                          // srf_engine::device
+  virtual bool start();                                  // Device: false = could not switch it on
+  virtual void stop();
+  virtual bool read(double time, double period) = 0;     // device → state
+  virtual bool write(double time, double period) = 0;    // command → device
   virtual std::vector<std::shared_ptr<StateInterface>>   export_state_interfaces() = 0;
   virtual std::vector<std::shared_ptr<CommandInterface>> export_command_interfaces() = 0;
-  virtual bool read(double time, double period) = 0;    // device → state
-  virtual bool write(double time, double period) = 0;   // command → device
 };
 ```
 
-```mermaid
-stateDiagram-v2
-  [*] --> Created
-  Created --> Initialized: on_init(ControlInfo)
-  Initialized --> Active: on_activate()
-  Active --> Active: read() → (controller update) → write()
-  Active --> Inactive: on_deactivate()
-  Inactive --> [*]
-```
-
-srf-control ships no default `Control` implementation. The project provides one (e.g. an OpenCR board, a simulator), and starting/stopping the physical connection is handled separately by `srf_engine::hardware::Hardware`.
+`Control` is in `srf_engine::device` of srf-engine. A device that is only read is a `Sensor`; `Device` is the parent of both. srf-control ships no default `Control`: the project or a driver repository writes it (an OpenCR board, a simulator …), and `srf_engine::hardware::Hardware` starts and stops the physical connection.
 
 ## Two execution modes
 
@@ -82,12 +71,12 @@ srf-control ships no default `Control` implementation. The project provides one 
 flowchart TB
   subgraph A["① ControllerManagerNode owns the hardware"]
     direction LR
-    A1["created from ControlRegistry<br/>via hardware.plugin"] --> A2["on_init · on_activate<br/>one read"]
+    A1["created from ControlRegistry<br/>via hardware.plugin"] --> A2["start()<br/>one read"]
     A2 --> A3["timer 1/update_rate:<br/>read → update active controllers → write"]
   end
-  subgraph B["② ControlManager runs the hardware (real-robot app)"]
+  subgraph B["② DeviceManager runs the hardware (real-robot app)"]
     direction LR
-    B1["ControlManager.add(control, name,<br/>read_period, write_period)"] --> B2["set_control_hook(<br/>cm.update(time, period), period)"]
+    B1["context.devices().add(control, name,<br/>read_period, write_period)"] --> B2["set_control_hook(<br/>cm.update(time, period), period)"]
     B2 --> B3["dedicated thread (steady clock):<br/>due reads → hook → due writes"]
     B4["ControllerManagerNode(…, Control&)<br/>no timer, only update(time, period)"] -.-> B2
   end
@@ -96,28 +85,28 @@ flowchart TB
 | | ① Owned mode | ② External mode |
 |---|---|---|
 | Constructor | `ControllerManagerNode(ctx, name, params, ControlRegistry, controllers)` | `ControllerManagerNode(ctx, name, params, Control&, controllers)` |
-| Hardware lifecycle | ControllerManagerNode calls `on_init` · `on_activate` · (on destruction) `on_deactivate` | ControlManager, in `start()` · `stop()` |
+| Hardware lifecycle | ControllerManagerNode calls `start()` · (on destruction) `stop()` | DeviceManager, in `start()` · `stop()` |
 | read / write period | Shared, from a single `update_rate` | Per Control (`write_period=0` means no write) |
-| Controller update | Same timer | ControlManager hook calls `update(time, period)` |
+| Controller update | Same timer | DeviceManager hook calls `update(time, period)` |
 | `hardware.plugin` | **Required** (throws if empty) | Not used |
 
-### ControlManager
+### DeviceManager
 
-The app creates one, `ControlManager controls(context)`, which runs on that context's time source, and hands it to its hardware driver nodes. A driver node adds its `Control` when it is created and removes it when it is destroyed, so an app only creates the driver nodes and calls `start()` once (see the driver repos, e.g. [opencr-srf](https://github.com/dooboostore-robotics/opencr-srf)). (`Sensor`s register with `context.sensors()`.)
+Each `Context` has one: `context.devices()`. A driver node adds its `Sensor` and `Control` when it is created and removes them when it is destroyed, so an app only creates the nodes and calls `start()` once (see e.g. [opencr-srf](https://github.com/dooboostore-robotics/opencr-srf)).
 
-**Order**: create it after the `Context` and before the nodes, and call `stop()` first when shutting down: read / write loop → sensors → devices and nodes → `context.shutdown()`. `Context::shutdown()` does not stop it; its destructor does.
+**Order**: `start()` after all nodes are created; when shutting down, `stop()` first, before the nodes and devices go.
 
-With simulated time the loop has no thread: it runs in the thread that advances the time, right after each step, so it runs at the same simulated moments at any speed.
+Sensors and controls have a loop each, so a slow sensor does not delay the control. With simulated time there are no threads: both run in the thread that advances the time, sensors first, right after each step, at the same simulated moments at any speed.
 
 | Function | Description |
 |---|---|
-| `add(control, name, read_period, write_period)` | Any time. If already running, calls `on_init` · `on_activate` right away. Returns `false` on an empty or duplicate name, `read_period ≤ 0`, `write_period < 0` or a failed `on_init` / `on_activate` |
-| `remove(name)` | Any time. If running, calls `on_deactivate` first. The owner of a `Control` removes it before destroying it |
-| `set_control_hook(hook, period)` | Calls `hook(time, period)` every `period` (between read and write). Call it before `start()`: once started, or with `period ≤ 0`, the call does nothing |
-| `start(run_loop = true)` | Calls `on_init({name, "control", "srf"})` · `on_activate` on every Control. Starts the loop if `run_loop`. Returns `false` if already started, or if a Control fails (the ones already activated are deactivated again) |
+| `add(control, name, read_period, write_period)` · `add(sensor, name, period)` | Any time. If already running, calls `start()` right away. Returns `false` on an empty or duplicate name, a read period ≤ 0, `write_period < 0` or a `Control` whose `start()` fails |
+| `remove(name)` | Any time. If running, calls `stop()` first. The owner removes a device before destroying it |
+| `set_control_hook(hook, period)` | Calls `hook(time, period)` every `period`, between read and write. Call it before `start()`: once started, or with `period ≤ 0`, the call does nothing |
+| `start(run_loop = true)` | Starts every device and the loops. Returns `false` if already running, or if a `Control` fails (the ones already started are stopped again). A sensor that does not start is logged and the rest goes on |
 | `poll(time)` | Runs one iteration (for tests with `run_loop=false`). Returns the failure count |
-| `stop()` | Stops the thread, calls `on_deactivate` in reverse order |
-| `read_failures()` · `write_failures()` · `hook_failures()` · `missed()` | Counts of `false` returns and exceptions; count of missed deadlines. The result of the last `read()` is `Control::read_ok()`, which controllers can ask (`context().hardware`) |
+| `stop()` | Stops the control loop, then the sensor loop, and the devices in reverse order |
+| `sensor_counts()` · `control_counts()` | `missed` (deadlines), `read_failures`, `write_failures`, `hook_failures`. The result of the last `read()` is `Device::read_ok()`, which controllers can ask (`context().hardware`) |
 
 When a deadline is missed, it does not run the backlog in a burst; the next deadline is set to "now + period".
 
@@ -176,7 +165,6 @@ The messages are in srf-engine (`srf_engine::msgs::controller_manager_msgs`, `sr
 |---|---|---|---|---|
 | `update_rate` | double | `50.0` | > 0 | Loop rate in owned mode (Hz); controller `period` = 1/value. Changing it at run time restarts the timer at the new rate. Not used in external mode |
 | `hardware.plugin` (ro) | string | `""` | Required in owned mode | Name registered in `ControlRegistry` |
-| `hardware.name` (ro) | string | `"controller_manager_hardware"` | | `ControlInfo.name` |
 | `controller_plugins` (ro) | string[] | `[]` | | List of controller **names** to load at startup |
 | `<name>.type` (ro) | string | (required) | Must be in the registry | Type string from the table below |
 | `<name>.auto_activate` (ro) | bool | `true` | | Whether to activate at startup |
@@ -259,7 +247,7 @@ A message updates only the joints it contains; the others keep their last comman
 ```cpp
 #include "srf_control/nodes/controller_manager_node.hpp"
 
-srf_control::ControlRegistry hardware;
+srf_engine::device::ControlRegistry hardware;
 hardware.add("my_robot/ArmSystem", [] { return std::make_unique<ArmSystem>(); });
 
 srf_control::ControllerManagerNode manager(
@@ -283,39 +271,38 @@ srf_control::ControllerManagerNode manager(
 ### ② External mode (real-robot app, same approach as the `recycling-ws` engine (srf-examples))
 
 ```cpp
-#include "srf_control/control_manager.hpp"
+#include "srf_engine/device/device_manager.hpp"
 
-srf_control::ControlManager controls(context);                       // before the driver node
 auto cm = std::make_unique<srf_control::ControllerManagerNode>(
     context, "controller_manager", controller_params, *opencr_control);   // Control&
 
 // a driver node (e.g. opencr_srf::OpenCrNode) has already added opencr_control to controls
-controls.set_control_hook([&](double t, double p) { cm->update(t, p); }, /*period*/ 0.01);
-(void)controls.start();
+context.devices().set_control_hook([&](double t, double p) { cm->update(t, p); }, /*period*/ 0.01);
+(void)context.devices().start();
 // …
-controls.stop();   // first, before the nodes and devices go
+context.devices().stop();   // first, before the nodes and devices go
 ```
 
 ### Writing your own Control
 
 ```cpp
-#include "srf_control/control.hpp"
+#include "srf_engine/device/control.hpp"
 
-class ArmSystem final : public srf_control::Control {
+class ArmSystem final : public srf_engine::device::Control {
  public:
   ArmSystem() {
     for (const char* j : {"joint1", "joint2", "joint3", "joint4"}) {
-      state_.push_back(std::make_shared<srf_control::StateInterface>(std::string(j) + "/position"));
-      command_.push_back(std::make_shared<srf_control::CommandInterface>(std::string(j) + "/position"));
+      state_.push_back(std::make_shared<srf_engine::device::StateInterface>(std::string(j) + "/position"));
+      command_.push_back(std::make_shared<srf_engine::device::CommandInterface>(std::string(j) + "/position"));
     }
   }
-  std::vector<std::shared_ptr<srf_control::StateInterface>> export_state_interfaces() override { return state_; }
-  std::vector<std::shared_ptr<srf_control::CommandInterface>> export_command_interfaces() override { return command_; }
+  std::vector<std::shared_ptr<srf_engine::device::StateInterface>> export_state_interfaces() override { return state_; }
+  std::vector<std::shared_ptr<srf_engine::device::CommandInterface>> export_command_interfaces() override { return command_; }
   bool read(double, double) override { /* read from the device into state_[i]->set(...) */ return true; }
   bool write(double, double) override { /* send command_[i]->get() to the device */ return true; }
  private:
-  std::vector<std::shared_ptr<srf_control::StateInterface>> state_;
-  std::vector<std::shared_ptr<srf_control::CommandInterface>> command_;
+  std::vector<std::shared_ptr<srf_engine::device::StateInterface>> state_;
+  std::vector<std::shared_ptr<srf_engine::device::CommandInterface>> command_;
 };
 ```
 
@@ -333,13 +320,13 @@ Derive from `Controller` and implement `update()` · `type()` (and, if needed, `
 | Services | list / load / configure / switch / unload / list_hardware … | **5: list_controllers · list_controller_types · load · configure · switch** |
 | Claims | Interfaces are loaned to the active controller (others cannot access them) | Only name conflicts are checked at activation. Every controller can see every interface |
 | Lifecycle | rclcpp_lifecycle (cleanup can return to unconfigured) | 4 states, cleanup only on destruction, no unload |
-| Per-hardware rate | A single update_rate (recent versions have per-hardware rates) | Per-Control read/write periods via ControlManager |
+| Per-hardware rate | A single update_rate (recent versions have per-hardware rates) | Per-Control read/write periods via DeviceManager |
 
 ## Caveats and limitations
 
 - Claims are **a promise**. Controllers receive every interface through `ControllerContext`, so writing to an interface not listed in `command_interface_names()` cannot be prevented.
 - To start a new controller through the `load_controller` service, its parameters such as `<name>.type` **must already be in the constructor's parameter map** (otherwise they are declared empty and loading fails).
-- In external mode the ControllerManagerNode calls `export_*_interfaces()` in its constructor, so a `Control` must be able to export interfaces even before `on_init` (ControlManager's `start()` is called afterwards).
+- In external mode the ControllerManagerNode calls `export_*_interfaces()` in its constructor, so a `Control` must be able to export interfaces even before `start()` (DeviceManager's `start()` is called afterwards).
 - In owned mode, update runs on a node timer (executor thread), so real-time behavior is not guaranteed. Use external mode on real hardware.
 
 ## Related docs
@@ -351,6 +338,6 @@ Derive from `Controller` and implement `update()` · `type()` (and, if needed, `
 
 ## Source
 
-- [`include/srf_control/`](../include/srf_control/) — `control.hpp` · `controller.hpp` · `control_manager.hpp` · `nodes/controller_manager_node.hpp` · `controllers/`
+- [`include/srf_control/`](../include/srf_control/) — `controller.hpp` · `nodes/controller_manager_node.hpp` · `controllers/`
 - [`src/`](../src/) — implementation; `builtin_controllers()` is in `nodes/controller_manager_node.cpp`
-- [`tests/`](../tests/) — `test_control.cpp` (controller manager and controllers), `test_control_manager.cpp` (the loop)
+- [`tests/`](../tests/) — `test_control.cpp` (controller manager and controllers)

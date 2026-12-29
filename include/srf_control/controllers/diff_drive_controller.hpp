@@ -45,10 +45,10 @@ class DiffDriveController final : public Controller {
   srf_engine::Parameter<std::vector<double>> pose_covariance_;
   srf_engine::Parameter<std::vector<double>> twist_covariance_;
 
-  std::shared_ptr<StateInterface> left_state_;
-  std::shared_ptr<StateInterface> right_state_;
-  std::shared_ptr<CommandInterface> left_command_;
-  std::shared_ptr<CommandInterface> right_command_;
+  std::shared_ptr<device::StateInterface> left_state_;
+  std::shared_ptr<device::StateInterface> right_state_;
+  std::shared_ptr<device::CommandInterface> left_command_;
+  std::shared_ptr<device::CommandInterface> right_command_;
   srf_engine::Subscription<srf_engine::msgs::Twist> command_subscription_;
 
   std::mutex command_mutex_;

@@ -2,7 +2,7 @@
 
 # control — 하드웨어 제어 계층 (ros2_control 자리)
 
-> **한 줄로**: 작게 만든 ros2_control이다. 하드웨어 한 덩어리를 **이름 붙은 값**(state / command 인터페이스)으로 내놓는 `Control`, 매 주기 그 값을 읽고 쓰는 **controller**(`Controller`), 둘을 이어 주고 수명 주기 · 충돌 · 시간을 관리하는 **관리자**(`ControllerManagerNode` / `ControlManager`)로 되어 있다.
+> **한 줄로**: 작게 만든 ros2_control이다. 하드웨어 한 덩어리를 **이름 붙은 값**(state / command 인터페이스)으로 내놓는 `Control`, 매 주기 그 값을 읽고 쓰는 **controller**(`Controller`), 둘을 이어 주고 수명 주기 · 충돌 · 시간을 관리하는 **관리자**(`ControllerManagerNode` / `DeviceManager`)로 되어 있다.
 
 ## 언제 쓰나
 
@@ -16,7 +16,7 @@
 | 이름 | 하는 일 | 문서 |
 |---|---|---|
 | `Control` | 하드웨어 어댑터 — 인터페이스를 내놓고 `read()` · `write()`를 한다 | 이 문서 |
-| `ControlManager` | `Control` 여러 개를 **저마다의 읽기 / 쓰기 주기로** 돌리는 실시간 루프 (+ control hook) | 이 문서 |
+| `DeviceManager` | `Control` 여러 개를 **저마다의 읽기 / 쓰기 주기로** 돌리는 실시간 루프 (+ control hook) | 이 문서 |
 | `ControllerManagerNode` | 노드. controller를 올리고, 설정하고, 켜고, 바꾼다. `update()` 루프, 서비스 5개 | 이 문서 |
 | `JointStateBroadcaster` | position(+velocity, effort) state → `joint_states` | [joint_state_broadcaster.md](joint_state_broadcaster_KO.md) |
 | `JointTrajectoryController` | `FollowJointTrajectory` 액션 → 보간한 position command | [`joint_trajectory_controller.hpp`](../include/srf_control/controllers/joint_trajectory_controller.hpp) |
@@ -53,28 +53,17 @@ flowchart LR
 ## Control — 하드웨어 어댑터
 
 ```cpp
-class Control {
-  virtual bool on_init(const ControlInfo& info);   // info = {name, type, group}
-  virtual bool on_activate();
-  virtual bool on_deactivate();
+class Control : public Device {                          // srf_engine::device
+  virtual bool start();                                  // Device: false = could not switch it on
+  virtual void stop();
+  virtual bool read(double time, double period) = 0;     // device → state
+  virtual bool write(double time, double period) = 0;    // command → device
   virtual std::vector<std::shared_ptr<StateInterface>>   export_state_interfaces() = 0;
   virtual std::vector<std::shared_ptr<CommandInterface>> export_command_interfaces() = 0;
-  virtual bool read(double time, double period) = 0;    // device → state
-  virtual bool write(double time, double period) = 0;   // command → device
 };
 ```
 
-```mermaid
-stateDiagram-v2
-  [*] --> Created
-  Created --> Initialized: on_init(ControlInfo)
-  Initialized --> Active: on_activate()
-  Active --> Active: read() → (controller 갱신) → write()
-  Active --> Inactive: on_deactivate()
-  Inactive --> [*]
-```
-
-srf-control에는 기본으로 딸린 `Control` 구현이 없다. 프로젝트가 만들어 준다(예: OpenCR 보드, 시뮬레이터). 물리적인 연결을 열고 닫는 일은 `srf_engine::hardware::Hardware`가 따로 맡는다.
+`Control`은 srf-engine의 `srf_engine::device`에 있다. 읽기만 하는 장치는 `Sensor`이고, 둘의 부모가 `Device`다. srf-control은 기본 `Control`을 주지 않는다. 프로젝트나 드라이버 저장소가 만든다(OpenCR 보드, 시뮬레이터 …). 실제 연결을 켜고 끄는 일은 `srf_engine::hardware::Hardware`가 따로 맡는다.
 
 ## 두 가지 실행 방식
 
@@ -82,12 +71,12 @@ srf-control에는 기본으로 딸린 `Control` 구현이 없다. 프로젝트�
 flowchart TB
   subgraph A["① ControllerManagerNode가 하드웨어를 소유한다"]
     direction LR
-    A1["hardware.plugin으로<br/>ControlRegistry에서 만든다"] --> A2["on_init · on_activate<br/>한 번 읽기"]
+    A1["hardware.plugin으로<br/>ControlRegistry에서 만든다"] --> A2["start()<br/>한 번 읽기"]
     A2 --> A3["타이머 1/update_rate:<br/>읽기 → 켜져 있는 controller 갱신 → 쓰기"]
   end
-  subgraph B["② ControlManager가 하드웨어를 돌린다 (진짜 로봇 앱)"]
+  subgraph B["② DeviceManager가 하드웨어를 돌린다 (진짜 로봇 앱)"]
     direction LR
-    B1["ControlManager.add(control, name,<br/>read_period, write_period)"] --> B2["set_control_hook(<br/>cm.update(time, period), period)"]
+    B1["context.devices().add(control, name,<br/>read_period, write_period)"] --> B2["set_control_hook(<br/>cm.update(time, period), period)"]
     B2 --> B3["전용 스레드 (steady clock):<br/>때가 된 읽기 → hook → 때가 된 쓰기"]
     B4["ControllerManagerNode(…, Control&)<br/>타이머 없음, update(time, period)만"] -.-> B2
   end
@@ -96,30 +85,30 @@ flowchart TB
 | | ① 직접 소유 방식 | ② 외부 방식 |
 |---|---|---|
 | 생성자 | `ControllerManagerNode(ctx, name, params, ControlRegistry, controllers)` | `ControllerManagerNode(ctx, name, params, Control&, controllers)` |
-| 하드웨어 수명 주기 | ControllerManagerNode가 `on_init` · `on_activate` · (사라질 때) `on_deactivate`를 부른다 | ControlManager가 `start()` · `stop()`에서 부른다 |
+| 하드웨어 수명 주기 | ControllerManagerNode가 `start()` · (사라질 때) `stop()`를 부른다 | DeviceManager가 `start()` · `stop()`에서 부른다 |
 | 읽기 / 쓰기 주기 | `update_rate` 하나로 같이 | Control마다 따로 (`write_period=0`이면 쓰지 않는다) |
-| controller 갱신 | 같은 타이머 | ControlManager의 hook이 `update(time, period)`를 부른다 |
+| controller 갱신 | 같은 타이머 | DeviceManager의 hook이 `update(time, period)`를 부른다 |
 | `hardware.plugin` | **필수** (비어 있으면 예외) | 쓰지 않음 |
 
-### ControlManager
+### DeviceManager
 
-앱이 `ControlManager controls(context)`로 하나 만들고(그 context의 시간으로 돈다) 하드웨어 드라이버 노드들에게 넘긴다. 드라이버 노드는 만들어질 때 자기 `Control`을 넣고 사라질 때 뺀다. 그래서 앱은 드라이버 노드를 만들고 `start()`를 한 번 부르기만 하면 된다(드라이버 저장소 참고, 예: [opencr-srf](https://github.com/dooboostore-robotics/opencr-srf)). (`Sensor`는 `context.sensors()`에 등록한다.)
+`Context`마다 하나 있다: `context.devices()`. 드라이버 노드는 만들어질 때 자기 `Sensor`와 `Control`을 넣고 사라질 때 뺀다. 그래서 앱은 노드를 만들고 `start()`를 한 번 부르기만 하면 된다(예: [opencr-srf](https://github.com/dooboostore-robotics/opencr-srf)).
 
-**순서**: `Context` 다음, 노드들보다 먼저 만든다. 끌 때는 `stop()`을 가장 먼저 부른다: 읽기 / 쓰기 루프 → 센서 → 장치와 노드 → `context.shutdown()`. `Context::shutdown()`은 이 루프를 멈추지 않는다. 소멸자가 멈춘다.
+**차례**: 노드를 다 만든 뒤 `start()`, 끌 때는 노드와 장치를 없애기 전에 `stop()`을 먼저 부른다.
 
-시뮬레이션 시간에서는 루프에 자기 스레드가 없다. 시간을 진행시키는 스레드에서 매 스텝 바로 뒤에 돌기 때문에, 어떤 배속이든 같은 시뮬레이션 시각에 돈다.
+센서와 제어는 루프가 따로다. 느린 센서가 제어를 늦추지 않는다. 시뮬레이션 시간에서는 스레드가 없다. 시간을 옮기는 스레드에서 한 단계마다 센서, 제어 차례로 돈다. 그래서 어떤 배속에서도 같은 시각에 돈다.
 
 | 함수 | 설명 |
 |---|---|
-| `add(control, name, read_period, write_period)` | 언제든 부를 수 있다. 이미 돌고 있으면 그 자리에서 `on_init` · `on_activate`를 부른다. 이름이 비었거나 겹치거나, `read_period ≤ 0`, `write_period < 0`이거나, `on_init` / `on_activate`가 실패하면 `false` |
-| `remove(name)` | 언제든 부를 수 있다. 돌고 있으면 먼저 `on_deactivate`를 부른다. `Control`의 주인은 그것을 없애기 전에 이 함수로 뺀다 |
-| `set_control_hook(hook, period)` | `period`마다 (읽기와 쓰기 사이에) `hook(time, period)`를 부른다. `start()` 전에 부른다. 시작한 뒤이거나 `period ≤ 0`이면 아무 일도 하지 않는다 |
-| `start(run_loop = true)` | 모든 Control에 `on_init({name, "control", "srf"})` · `on_activate`를 부른다. `run_loop`이면 루프를 시작한다. 이미 시작했거나 Control 하나라도 실패하면 `false` (이미 켠 것들은 다시 끈다) |
-| `poll(time)` | 한 번만 돌린다 (`run_loop=false`로 시험할 때). 실패한 횟수를 돌려준다 |
-| `stop()` | 스레드를 멈추고 `on_deactivate`를 거꾸로 된 차례로 부른다 |
-| `read_failures()` · `write_failures()` · `hook_failures()` · `missed()` | `false`를 돌려주거나 예외가 난 횟수, 제때 못 돈 횟수. 마지막 `read()`의 결과는 `Control::read_ok()`이고 controller도 물어볼 수 있다 (`context().hardware`) |
+| `add(control, name, read_period, write_period)` · `add(sensor, name, period)` | 언제든 부를 수 있다. 이미 돌고 있으면 그 자리에서 `start()`를 부른다. 이름이 비었거나 겹치거나, 읽기 주기 ≤ 0, `write_period < 0`이거나, `Control`의 `start()`가 실패하면 `false` |
+| `remove(name)` | 언제든 부를 수 있다. 돌고 있으면 먼저 `stop()`을 부른다. 주인은 장치를 없애기 전에 이 함수로 뺀다 |
+| `set_control_hook(hook, period)` | 읽기와 쓰기 사이에 `period`마다 `hook(time, period)`를 부른다. `start()` 전에 부른다. 시작한 뒤거나 `period ≤ 0`이면 아무 일도 하지 않는다 |
+| `start(run_loop = true)` | 모든 장치를 켜고 루프를 시작한다. 이미 돌고 있거나 `Control` 하나라도 못 켜면 `false` (이미 켠 것들은 다시 끈다). 못 켠 센서는 로그로 알리고 나머지는 돈다 |
+| `poll(time)` | 한 번만 돌린다(`run_loop=false`인 시험용). 실패한 수를 돌려준다 |
+| `stop()` | 제어 루프, 센서 루프 차례로 멈추고 장치를 거꾸로 된 차례로 끈다 |
+| `sensor_counts()` · `control_counts()` | `missed`(제때 못 돈 횟수), `read_failures`, `write_failures`, `hook_failures`. 마지막 `read()`의 결과는 `Device::read_ok()`이고, controller는 `context().hardware`로 물어볼 수 있다 |
 
-제때 못 돌았을 때 밀린 것을 몰아서 돌리지 않는다. 다음 시각을 "지금 + 주기"로 잡는다.
+제때를 놓치면 밀린 것을 몰아서 돌지 않는다. 다음은 "지금 + 주기"다.
 
 ## ControllerManagerNode
 
@@ -176,7 +165,6 @@ Active인 controller만 `update(time, period)`를 받는다. `time`은 노드 �
 |---|---|---|---|---|
 | `update_rate` | double | `50.0` | > 0 | 직접 소유 방식의 루프 속도(Hz). controller의 `period` = 1/값. 실행 중에 바꾸면 새 속도로 타이머를 다시 건다. 외부 방식에서는 쓰지 않는다 |
 | `hardware.plugin` (ro) | string | `""` | 직접 소유 방식에서 필수 | `ControlRegistry`에 등록한 이름 |
-| `hardware.name` (ro) | string | `"controller_manager_hardware"` | | `ControlInfo.name` |
 | `controller_plugins` (ro) | string[] | `[]` | | 시작할 때 올릴 controller **이름** 목록 |
 | `<name>.type` (ro) | string | (필수) | registry에 있어야 한다 | 아래 표의 타입 글자 |
 | `<name>.auto_activate` (ro) | bool | `true` | | 시작할 때 켤지 |
@@ -259,7 +247,7 @@ Active인 controller만 `update(time, period)`를 받는다. `time`은 노드 �
 ```cpp
 #include "srf_control/nodes/controller_manager_node.hpp"
 
-srf_control::ControlRegistry hardware;
+srf_engine::device::ControlRegistry hardware;
 hardware.add("my_robot/ArmSystem", [] { return std::make_unique<ArmSystem>(); });
 
 srf_control::ControllerManagerNode manager(
@@ -283,39 +271,38 @@ srf_control::ControllerManagerNode manager(
 ### ② 외부 방식 (진짜 로봇 앱, `recycling-ws` 엔진과 같은 방식 (srf-examples))
 
 ```cpp
-#include "srf_control/control_manager.hpp"
+#include "srf_engine/device/device_manager.hpp"
 
-srf_control::ControlManager controls(context);                       // before the driver node
 auto cm = std::make_unique<srf_control::ControllerManagerNode>(
     context, "controller_manager", controller_params, *opencr_control);   // Control&
 
 // a driver node (e.g. opencr_srf::OpenCrNode) has already added opencr_control to controls
-controls.set_control_hook([&](double t, double p) { cm->update(t, p); }, /*period*/ 0.01);
-(void)controls.start();
+context.devices().set_control_hook([&](double t, double p) { cm->update(t, p); }, /*period*/ 0.01);
+(void)context.devices().start();
 // …
-controls.stop();   // first, before the nodes and devices go
+context.devices().stop();   // first, before the nodes and devices go
 ```
 
 ### 내 Control 만들기
 
 ```cpp
-#include "srf_control/control.hpp"
+#include "srf_engine/device/control.hpp"
 
-class ArmSystem final : public srf_control::Control {
+class ArmSystem final : public srf_engine::device::Control {
  public:
   ArmSystem() {
     for (const char* j : {"joint1", "joint2", "joint3", "joint4"}) {
-      state_.push_back(std::make_shared<srf_control::StateInterface>(std::string(j) + "/position"));
-      command_.push_back(std::make_shared<srf_control::CommandInterface>(std::string(j) + "/position"));
+      state_.push_back(std::make_shared<srf_engine::device::StateInterface>(std::string(j) + "/position"));
+      command_.push_back(std::make_shared<srf_engine::device::CommandInterface>(std::string(j) + "/position"));
     }
   }
-  std::vector<std::shared_ptr<srf_control::StateInterface>> export_state_interfaces() override { return state_; }
-  std::vector<std::shared_ptr<srf_control::CommandInterface>> export_command_interfaces() override { return command_; }
+  std::vector<std::shared_ptr<srf_engine::device::StateInterface>> export_state_interfaces() override { return state_; }
+  std::vector<std::shared_ptr<srf_engine::device::CommandInterface>> export_command_interfaces() override { return command_; }
   bool read(double, double) override { /* read from the device into state_[i]->set(...) */ return true; }
   bool write(double, double) override { /* send command_[i]->get() to the device */ return true; }
  private:
-  std::vector<std::shared_ptr<srf_control::StateInterface>> state_;
-  std::vector<std::shared_ptr<srf_control::CommandInterface>> command_;
+  std::vector<std::shared_ptr<srf_engine::device::StateInterface>> state_;
+  std::vector<std::shared_ptr<srf_engine::device::CommandInterface>> command_;
 };
 ```
 
@@ -333,13 +320,13 @@ class ArmSystem final : public srf_control::Control {
 | 서비스 | list / load / configure / switch / unload / list_hardware … | **5개: list_controllers · list_controller_types · load · configure · switch** |
 | 차지하기 | 켜진 controller에게 인터페이스를 빌려준다 (다른 것은 접근할 수 없다) | 켤 때 이름이 겹치는지만 본다. 모든 controller가 모든 인터페이스를 볼 수 있다 |
 | 수명 주기 | rclcpp_lifecycle (cleanup으로 unconfigured로 돌아갈 수 있다) | 상태 4개, cleanup은 사라질 때만, unload 없음 |
-| 하드웨어마다의 속도 | update_rate 하나 (요즘 버전은 하드웨어마다 정할 수 있다) | ControlManager로 Control마다 읽기 / 쓰기 주기를 정한다 |
+| 하드웨어마다의 속도 | update_rate 하나 (요즘 버전은 하드웨어마다 정할 수 있다) | DeviceManager로 Control마다 읽기 / 쓰기 주기를 정한다 |
 
 ## 주의할 점과 한계
 
 - 차지하기는 **약속일 뿐이다**. controller는 `ControllerContext`로 모든 인터페이스를 받으므로, `command_interface_names()`에 적지 않은 인터페이스에 쓰는 것을 막지 못한다.
 - `load_controller` 서비스로 새 controller를 올리려면 `<name>.type` 같은 파라미터가 **생성자의 파라미터 맵에 미리 들어 있어야** 한다(없으면 빈 값으로 선언되고 올리기가 실패한다).
-- 외부 방식에서는 ControllerManagerNode가 생성자에서 `export_*_interfaces()`를 부른다. 그래서 `Control`은 `on_init` 전에도 인터페이스를 내놓을 수 있어야 한다(ControlManager의 `start()`는 그 뒤에 불린다).
+- 외부 방식에서는 ControllerManagerNode가 생성자에서 `export_*_interfaces()`를 부른다. 그래서 `Control`은 `start()` 전에도 인터페이스를 내놓을 수 있어야 한다(DeviceManager의 `start()`는 그 뒤에 불린다).
 - 직접 소유 방식의 갱신은 노드 타이머(executor 스레드)에서 돌기 때문에 실시간을 보장하지 않는다. 진짜 하드웨어에서는 외부 방식을 쓴다.
 
 ## 관련 문서
@@ -351,6 +338,6 @@ class ArmSystem final : public srf_control::Control {
 
 ## 소스
 
-- [`include/srf_control/`](../include/srf_control/) — `control.hpp` · `controller.hpp` · `control_manager.hpp` · `nodes/controller_manager_node.hpp` · `controllers/`
+- [`include/srf_control/`](../include/srf_control/) — `controller.hpp` · `nodes/controller_manager_node.hpp` · `controllers/`
 - [`src/`](../src/) — 구현. `builtin_controllers()`는 `nodes/controller_manager_node.cpp`에 있다
-- [`tests/`](../tests/) — `test_control.cpp` (controller manager와 controller), `test_control_manager.cpp` (루프)
+- [`tests/`](../tests/) — `test_control.cpp` (controller manager와 controller)

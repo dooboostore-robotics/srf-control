@@ -8,7 +8,6 @@
 #include <utility>
 #include <vector>
 
-#include "srf_control/control.hpp"
 #include "srf_control/controller.hpp"
 #include "srf_engine/node.hpp"
 #include "srf_engine/time/timer.hpp"
@@ -25,20 +24,20 @@ class ControllerManagerNode final : public srf_engine::Node {
 
   explicit ControllerManagerNode(srf_engine::Context& context, std::string name = "controller_manager",
                              std::map<std::string, srf_engine::ParamValue> parameters = {},
-                             const ControlRegistry& hardware_registry = {},
+                             const device::ControlRegistry& hardware_registry = {},
                              ControllerRegistry controllers = builtin_controllers());
-  // 외부(ControlManager)가 하드웨어 lifecycle/read/write를 소유하는 모드.
+  // 외부(srf_engine::device::DeviceManager)가 하드웨어 lifecycle/read/write를 소유하는 모드.
   // 이 모드에서는 타이머를 만들지 않고 update(time, period)만 제공한다.
   ControllerManagerNode(srf_engine::Context& context, std::string name,
                     std::map<std::string, srf_engine::ParamValue> parameters,
-                    Control& hardware,
+                    device::Control& hardware,
                     ControllerRegistry controllers = builtin_controllers());
   ~ControllerManagerNode() override;
 
   ControllerManagerNode(const ControllerManagerNode&) = delete;
   ControllerManagerNode& operator=(const ControllerManagerNode&) = delete;
 
-  // 외부 모드에서 ControlManager의 control tick이 호출한다.
+  // 외부 모드에서 DeviceManager 의 control hook 이 호출한다.
   void update(double time, double period);
 
   [[nodiscard]] bool load_controller(const std::string& controller_name);
@@ -50,10 +49,10 @@ class ControllerManagerNode final : public srf_engine::Node {
   [[nodiscard]] std::vector<std::string> controller_names() const;
   [[nodiscard]] std::string state_text(State state) const;
 
-  [[nodiscard]] const std::map<std::string, std::shared_ptr<StateInterface>>& state_interfaces() const {
+  [[nodiscard]] const std::map<std::string, std::shared_ptr<device::StateInterface>>& state_interfaces() const {
     return state_interfaces_;
   }
-  [[nodiscard]] const std::map<std::string, std::shared_ptr<CommandInterface>>& command_interfaces() const {
+  [[nodiscard]] const std::map<std::string, std::shared_ptr<device::CommandInterface>>& command_interfaces() const {
     return command_interfaces_;
   }
 
@@ -80,16 +79,15 @@ class ControllerManagerNode final : public srf_engine::Node {
 
   srf_engine::Parameter<double> update_rate_;
   srf_engine::Parameter<std::string> hardware_plugin_;
-  srf_engine::Parameter<std::string> hardware_name_;
   srf_engine::Parameter<std::vector<std::string>> controller_plugins_;
 
   ControllerRegistry registry_;
-  std::unique_ptr<Control> owned_hardware_;
-  Control* hardware_ = nullptr;
+  std::unique_ptr<device::Control> owned_hardware_;
+  device::Control* hardware_ = nullptr;
   bool external_hardware_ = false;
   bool hardware_active_ = false;
-  std::map<std::string, std::shared_ptr<StateInterface>> state_interfaces_;
-  std::map<std::string, std::shared_ptr<CommandInterface>> command_interfaces_;
+  std::map<std::string, std::shared_ptr<device::StateInterface>> state_interfaces_;
+  std::map<std::string, std::shared_ptr<device::CommandInterface>> command_interfaces_;
 
   mutable std::mutex mutex_;
   std::vector<std::unique_ptr<Entry>> entries_;

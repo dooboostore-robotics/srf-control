@@ -34,6 +34,7 @@ by_hand: active
 #include <cstdio>
 #include "srf_control/nodes/controller_manager_node.hpp"
 using namespace srf_control;
+using namespace srf_engine::device;
 
 struct Motor final : Control {  // stands in for a motor board with one joint
   using State = std::shared_ptr<StateInterface>;
@@ -73,14 +74,14 @@ A motion the old controller was still running is canceled by the switch. The mot
 
 ## What is inside
 
-> **Summary**: `Control` exposes a piece of hardware as named values (state / command interfaces), controllers read and write those values every cycle, `ControllerManagerNode` loads and switches the controllers and `ControlManager` runs the read → update → write loop. Built in: joint state broadcaster, joint trajectory, forward command and diff drive controllers. The place of ROS 2's `ros2_control` and `ros2_controllers`.
+> **Summary**: `Control` exposes a piece of hardware as named values (state / command interfaces), controllers read and write those values every cycle, `ControllerManagerNode` loads and switches the controllers and `DeviceManager` runs the read → update → write loop. Built in: joint state broadcaster, joint trajectory, forward command and diff drive controllers. The place of ROS 2's `ros2_control` and `ros2_controllers`.
 
 Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-family): one static library, `srf_control` (CMake target `srf_control::srf_control`), built on [srf-engine](https://github.com/dooboostore-robotics/srf-engine). Moved out of srf-engine (was `srf_engine/control/`, namespace `srf_engine::control`). Node names, topics, services and parameters are unchanged.
 
 | Header | Contents |
 |---|---|
-| `srf_control/control.hpp` | `Control` (hardware interface), `StateInterface`, `CommandInterface`, `ControlRegistry` (name → factory, srf-engine's [`PluginRegistry`](https://github.com/dooboostore-robotics/srf-engine/blob/main/docs/plugins.md)) |
-| `srf_control/control_manager.hpp` | `ControlManager` — the read / write loop — [docs](docs/control.md#controlmanager) |
+| `srf_engine/device/control.hpp` | `Control` (hardware interface), `StateInterface`, `CommandInterface`, `ControlRegistry` (name → factory, srf-engine's [`PluginRegistry`](https://github.com/dooboostore-robotics/srf-engine/blob/main/docs/plugins.md)) |
+| `srf_engine/device/device_manager.hpp` | `DeviceManager` — the read / write loop — [docs](docs/control.md#devicemanager) |
 | `srf_control/controller.hpp` | `Controller`, `ControllerRegistry`, `builtin_controllers()` |
 | `srf_control/nodes/controller_manager_node.hpp` | `ControllerManagerNode` — [docs](docs/control.md#controllermanagernode) |
 | `srf_control/controllers/` | `JointStateBroadcaster` ([docs](docs/joint_state_broadcaster.md)), `JointTrajectoryController`, `ForwardCommandController`, `DiffDriveController` ([parameters](docs/control.md#controller-parameters)) |
@@ -115,16 +116,15 @@ target_link_libraries(my_robot PRIVATE srf_control::srf_control)
 ```cpp
 #include "opencr_srf/nodes/opencr_node.hpp"
 #include "opencr_srf/opencr_control.hpp"
-#include "srf_control/control_manager.hpp"
+#include "srf_engine/device/device_manager.hpp"
 #include "srf_control/nodes/controller_manager_node.hpp"
 
-srf_control::ControlManager controls(context);                    // after the context, before the nodes
-opencr_srf::OpenCrNode opencr(context, controls, board);          // a driver node adds its Control (here: opencr-srf)
+opencr_srf::OpenCrNode opencr(context, board);                    // a driver node adds its Control (here: opencr-srf)
 srf_control::ControllerManagerNode manager(context, "controller_manager", parameters, opencr.control());
-controls.set_control_hook([&](double time, double period) { manager.update(time, period); }, 0.01);
-(void)controls.start();
+context.devices().set_control_hook([&](double time, double period) { manager.update(time, period); }, 0.01);
+(void)context.devices().start();
 // …
-controls.stop();                                                  // first, before the nodes and devices go
+context.devices().stop();                                                  // first, before the nodes and devices go
 ```
 
 Execution modes, lifecycle, services and every parameter: [docs/control.md](docs/control.md).

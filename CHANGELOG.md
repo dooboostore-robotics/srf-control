@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Breaking**: `Control`, `StateInterface`, `CommandInterface`, `ControlRegistry` and the read / write loop are in srf-engine now (`srf_engine::device`). `ControlManager` is gone: use `context.devices()`. A `Control` has `start()` and `stop()` (were `on_init`, `on_activate`, `on_deactivate`). srf-control keeps the controllers and `ControllerManagerNode`.
 - `ControlRegistry` and `ControllerRegistry` are `srf_engine::PluginRegistry` (needs the srf-engine with `plugin.hpp`). Removed: `ControlFactory`, `ControllerFactory`.
 
 ### Fixed

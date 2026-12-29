@@ -6,26 +6,28 @@
 #include <utility>
 #include <vector>
 
+#include "srf_engine/device/control.hpp"
 #include "srf_engine/node.hpp"
-#include "srf_control/control.hpp"
 
 // control의 controller 기반 클래스.
 //   unconfigured -> inactive -> active 수명 주기를 가진다.
 //   컨트롤러는 command interface를 읽고/쓰며, update()가 controller_manager 주기마다 불린다.
 namespace srf_control {
 
+namespace device = srf_engine::device;  // Control · StateInterface · CommandInterface
+
 struct ControllerContext {
   srf_engine::Node* node = nullptr;
   std::string name;
-  const Control* hardware = nullptr;  // read_ok(): 장치를 읽고 있는가
-  std::map<std::string, std::shared_ptr<StateInterface>> state_interfaces;
-  std::map<std::string, std::shared_ptr<CommandInterface>> command_interfaces;
+  const device::Control* hardware = nullptr;  // read_ok(): 장치를 읽고 있는가
+  std::map<std::string, std::shared_ptr<device::StateInterface>> state_interfaces;
+  std::map<std::string, std::shared_ptr<device::CommandInterface>> command_interfaces;
 
-  [[nodiscard]] std::shared_ptr<StateInterface> state(const std::string& interface_name) const {
+  [[nodiscard]] std::shared_ptr<device::StateInterface> state(const std::string& interface_name) const {
     const auto it = state_interfaces.find(interface_name);
     return it == state_interfaces.end() ? nullptr : it->second;
   }
-  [[nodiscard]] std::shared_ptr<CommandInterface> command(const std::string& interface_name) const {
+  [[nodiscard]] std::shared_ptr<device::CommandInterface> command(const std::string& interface_name) const {
     const auto it = command_interfaces.find(interface_name);
     return it == command_interfaces.end() ? nullptr : it->second;
   }

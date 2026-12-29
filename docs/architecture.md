@@ -8,7 +8,7 @@ English · [한국어](architecture_KO.md)
 
 ```mermaid
 flowchart TB
-    CM["ControlManager<br/>the loop"] -- "read() · write()" --> CTL["Control<br/>one per device"]
+    CM["DeviceManager<br/>the loop"] -- "read() · write()" --> CTL["Control<br/>one per device"]
     CM -- "hook: update(time, period)" --> CMN["ControllerManagerNode"]
     CTL --- V["state · command interfaces<br/>shared atomic values"]
     CMN -- "update()" --> K["active controllers"]
@@ -16,13 +16,13 @@ flowchart TB
     SRV["services<br/>list · load<br/>configure · switch"] --> CMN
 ```
 
-This is the external mode, for a real robot. In the owned mode there is no `ControlManager`: a timer of `ControllerManagerNode` does the read, the update and the write ([two modes](control.md#two-execution-modes)).
+This is the external mode, for a real robot. In the owned mode there is no `DeviceManager`: a timer of `ControllerManagerNode` does the read, the update and the write ([two modes](control.md#two-execution-modes)).
 
 | Part | Code | What it does |
 |---|---|---|
-| interfaces | `StateInterface`, `CommandInterface` (`control.hpp`) | One named `std::atomic<double>` each, shared by the hardware and the controllers |
-| hardware | `Control`, `ControlRegistry` (`control.hpp`) | Copies device → state and command → device; written by the project or a driver repository |
-| loop | `ControlManager` (`control_manager.hpp`) | Calls each `Control` at its own read and write period, and the hook between them |
+| interfaces | `StateInterface`, `CommandInterface` (srf-engine) | One named `std::atomic<double>` each, shared by the hardware and the controllers |
+| hardware | `Control`, `ControlRegistry` (srf-engine) | Copies device → state and command → device; written by the project or a driver repository |
+| loop | `srf_engine::device::DeviceManager` | Calls each `Control` at its own read and write period, and the hook between them |
 | manager | `ControllerManagerNode` (`nodes/controller_manager_node.hpp`) | Loads, configures and switches controllers; refuses two active ones on the same command |
 | controllers | `Controller` and the four in `controllers/` | Turn topics and actions into commands, and states into topics |
 
@@ -30,14 +30,14 @@ This is the external mode, for a real robot. In the owned mode there is no `Cont
 
 | Work | Thread |
 |---|---|
-| The loop, real time | One thread of `ControlManager`, on the steady clock |
+| The loop, real time | One thread of `DeviceManager`, on the steady clock |
 | The loop, simulated time | No thread of its own: the one that advances the time |
 | The loop, owned mode | The executor of srf-engine (a timer of the node) |
 | `cmd_vel`, `arm_joint_command` | The executor of srf-engine |
 | Services of the manager | The thread of the caller |
 | A trajectory goal | The worker thread of the action server; it only hands over the trajectory and waits |
 
-One mutex in `ControllerManagerNode` guards the controllers: a switch never happens in the middle of an update, and the loop waits while a controller is loaded or switched. `ControlManager` holds its own mutex during a cycle, so `add` and `remove` wait for the end of the cycle; do not call them from the hook.
+One mutex in `ControllerManagerNode` guards the controllers: a switch never happens in the middle of an update, and the loop waits while a controller is loaded or switched. `DeviceManager` holds its own mutex during a cycle, so `add` and `remove` wait for the end of the cycle; do not call them from the hook.
 
 ## Flow
 
@@ -45,7 +45,7 @@ One cycle of the loop. Each step runs only when its own period is due:
 
 ```mermaid
 sequenceDiagram
-    participant L as ControlManager
+    participant L as DeviceManager
     participant H as Control
     participant M as ControllerManagerNode
     participant C as active controllers

@@ -27,9 +27,8 @@ endif()
 
 option(SRF_CONTROL_BUILD_TESTS "Build srf_control tests" ${_srf_control_tests_default})
 
-# ros2_control / ros2_controllers: hardware interface (Control), read/write loop (ControlManager), controller_manager node and the built-in controllers.
+# ros2_controllers: controller_manager node and the built-in controllers. The hardware side (Control, DeviceManager) is in srf-engine.
 add_library(srf_control STATIC
-  src/control_manager.cpp
   src/controllers/diff_drive_controller.cpp
   src/controllers/forward_command_controller.cpp
   src/controllers/joint_state_broadcaster.cpp
@@ -48,7 +47,6 @@ if(SRF_CONTROL_BUILD_TESTS)
   enable_testing()
   add_executable(srf_control_tests
     tests/test_control.cpp
-    tests/test_control_manager.cpp
     ${SRF_ENGINE_SOURCE_DIR}/tests/test_main.cpp)
   target_include_directories(srf_control_tests PRIVATE ${SRF_ENGINE_SOURCE_DIR}/tests)
   target_link_libraries(srf_control_tests PRIVATE srf_control::srf_control)

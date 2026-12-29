@@ -34,6 +34,7 @@ by_hand: active
 #include <cstdio>
 #include "srf_control/nodes/controller_manager_node.hpp"
 using namespace srf_control;
+using namespace srf_engine::device;
 
 struct Motor final : Control {  // stands in for a motor board with one joint
   using State = std::shared_ptr<StateInterface>;
@@ -73,14 +74,14 @@ int main() {
 
 ## 무엇이 들어 있나
 
-> **요약**: `Control`이 하드웨어를 이름 붙은 값(state / command 인터페이스)으로 내놓고, controller가 매 주기 그 값을 읽고 쓴다. `ControllerManagerNode`는 controller를 올리고 바꿔 끼우며, `ControlManager`는 읽기 → 갱신 → 쓰기 루프를 돌린다. 내장 controller: joint state broadcaster, joint trajectory, forward command, diff drive. ROS 2의 `ros2_control` · `ros2_controllers` 자리다.
+> **요약**: `Control`이 하드웨어를 이름 붙은 값(state / command 인터페이스)으로 내놓고, controller가 매 주기 그 값을 읽고 쓴다. `ControllerManagerNode`는 controller를 올리고 바꿔 끼우며, `DeviceManager`는 읽기 → 갱신 → 쓰기 루프를 돌린다. 내장 controller: joint state broadcaster, joint trajectory, forward command, diff drive. ROS 2의 `ros2_control` · `ros2_controllers` 자리다.
 
 [srf 패밀리](https://github.com/dooboostore-robotics/srf/blob/main/README_KO.md#srf-패밀리)의 하나로, [srf-engine](https://github.com/dooboostore-robotics/srf-engine) 위에 만든 static 라이브러리 하나, `srf_control`(CMake target `srf_control::srf_control`)이다. srf-engine에서 떼어 냈다(예전에는 `srf_engine/control/`, namespace `srf_engine::control`). 노드 이름, 토픽, 서비스, 파라미터는 그대로다.
 
 | 헤더 | 내용 |
 |---|---|
-| `srf_control/control.hpp` | `Control`(하드웨어 인터페이스), `StateInterface`, `CommandInterface`, `ControlRegistry`(이름 → 만드는 함수, srf-engine 의 [`PluginRegistry`](https://github.com/dooboostore-robotics/srf-engine/blob/main/docs/plugins_KO.md)) |
-| `srf_control/control_manager.hpp` | `ControlManager` — 읽기 · 쓰기 루프 — [문서](docs/control_KO.md#controlmanager) |
+| `srf_engine/device/control.hpp` | `Control`(하드웨어 인터페이스), `StateInterface`, `CommandInterface`, `ControlRegistry`(이름 → 만드는 함수, srf-engine 의 [`PluginRegistry`](https://github.com/dooboostore-robotics/srf-engine/blob/main/docs/plugins_KO.md)) |
+| `srf_engine/device/device_manager.hpp` | `DeviceManager` — 읽기 · 쓰기 루프 — [문서](docs/control_KO.md#devicemanager) |
 | `srf_control/controller.hpp` | `Controller`, `ControllerRegistry`, `builtin_controllers()` |
 | `srf_control/nodes/controller_manager_node.hpp` | `ControllerManagerNode` — [문서](docs/control_KO.md#controllermanagernode) |
 | `srf_control/controllers/` | `JointStateBroadcaster`([문서](docs/joint_state_broadcaster_KO.md)), `JointTrajectoryController`, `ForwardCommandController`, `DiffDriveController`([파라미터](docs/control_KO.md#controller-파라미터)) |
@@ -115,16 +116,15 @@ target_link_libraries(my_robot PRIVATE srf_control::srf_control)
 ```cpp
 #include "opencr_srf/nodes/opencr_node.hpp"
 #include "opencr_srf/opencr_control.hpp"
-#include "srf_control/control_manager.hpp"
+#include "srf_engine/device/device_manager.hpp"
 #include "srf_control/nodes/controller_manager_node.hpp"
 
-srf_control::ControlManager controls(context);                    // context 뒤, 노드보다 먼저
-opencr_srf::OpenCrNode opencr(context, controls, board);          // 드라이버 노드가 자기 Control을 붙인다 (예: opencr-srf)
+opencr_srf::OpenCrNode opencr(context, board);                    // 드라이버 노드가 자기 Control을 붙인다 (예: opencr-srf)
 srf_control::ControllerManagerNode manager(context, "controller_manager", parameters, opencr.control());
-controls.set_control_hook([&](double time, double period) { manager.update(time, period); }, 0.01);
-(void)controls.start();
+context.devices().set_control_hook([&](double time, double period) { manager.update(time, period); }, 0.01);
+(void)context.devices().start();
 // …
-controls.stop();                                                  // 가장 먼저: 노드와 장치가 사라지기 전에
+context.devices().stop();                                                  // 가장 먼저: 노드와 장치가 사라지기 전에
 ```
 
 실행 방식, 수명 주기, 서비스, 파라미터 전부: [docs/control.md](docs/control_KO.md).

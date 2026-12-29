@@ -61,8 +61,8 @@ class JointTrajectoryController : public Controller {
   srf_engine::msgs::control::FollowJointTrajectoryResult replaced(Handle& handle);  // 새 목표가 왔다
 
   std::vector<std::string> joints_;
-  std::vector<std::shared_ptr<CommandInterface>> commands_;
-  std::vector<std::shared_ptr<StateInterface>> states_;
+  std::vector<std::shared_ptr<device::CommandInterface>> commands_;
+  std::vector<std::shared_ptr<device::StateInterface>> states_;
   srf_engine::Parameter<std::string> action_name_;
   srf_engine::Parameter<std::string> state_topic_;
   srf_engine::Parameter<std::string> command_topic_;  // 비어 있지 않으면 command interface 대신 이 토픽 (JointState) 으로 낸다 — srf-mux 의 JointStateMuxNode 입력

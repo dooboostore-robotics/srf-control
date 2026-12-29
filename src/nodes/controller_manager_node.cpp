@@ -40,14 +40,12 @@ void ControllerManagerNode::on_update_rate(double rate) {
 
 ControllerManagerNode::ControllerManagerNode(srf_engine::Context& context, std::string name,
                                      std::map<std::string, srf_engine::ParamValue> parameters,
-                                     const ControlRegistry& hardware_registry,
+                                     const device::ControlRegistry& hardware_registry,
                                      ControllerRegistry controllers)
     : Node(context, std::move(name), std::move(parameters)),
       update_rate_(declare_parameter<double>("update_rate", 50.0, [](double value) { return value > 0.0; },
                                              [this](double rate) { on_update_rate(rate); })),
       hardware_plugin_(declare_parameter<std::string>("hardware.plugin", "", srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true})),
-      hardware_name_(declare_parameter<std::string>("hardware.name", "controller_manager_hardware",
-                                                    srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true})),
       controller_plugins_(declare_parameter<std::vector<std::string>>("controller_plugins", std::vector<std::string>{},
                                                                       srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true})),
       registry_(std::move(controllers)) {
@@ -61,12 +59,8 @@ ControllerManagerNode::ControllerManagerNode(srf_engine::Context& context, std::
                              hardware_plugin_.value());
   }
   hardware_ = owned_hardware_.get();
-  const ControlInfo info{hardware_name_.value(), hardware_plugin_.value(), "srf"};
-  if (!hardware_->on_init(info)) {
-    throw std::runtime_error("controller_manager: hardware on_init failed");
-  }
-  if (!hardware_->on_activate()) {
-    throw std::runtime_error("controller_manager: hardware on_activate failed");
+  if (!hardware_->start()) {
+    throw std::runtime_error("controller_manager: hardware start failed");
   }
   hardware_active_ = true;
   for (const auto& state : hardware_->export_state_interfaces()) {
@@ -87,14 +81,12 @@ ControllerManagerNode::ControllerManagerNode(srf_engine::Context& context, std::
 
 ControllerManagerNode::ControllerManagerNode(srf_engine::Context& context, std::string name,
                                      std::map<std::string, srf_engine::ParamValue> parameters,
-                                     Control& hardware,
+                                     device::Control& hardware,
                                      ControllerRegistry controllers)
     : Node(context, std::move(name), std::move(parameters)),
       update_rate_(declare_parameter<double>("update_rate", 50.0, [](double value) { return value > 0.0; },
                                              [this](double rate) { on_update_rate(rate); })),
       hardware_plugin_(declare_parameter<std::string>("hardware.plugin", "", srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true})),
-      hardware_name_(declare_parameter<std::string>("hardware.name", "controller_manager_hardware",
-                                                    srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true})),
       controller_plugins_(declare_parameter<std::vector<std::string>>("controller_plugins", std::vector<std::string>{},
                                                                       srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true})),
       registry_(std::move(controllers)) {
@@ -200,7 +192,7 @@ ControllerManagerNode::~ControllerManagerNode() {
     }
   }
   if (hardware_ && hardware_active_ && !external_hardware_) {
-    hardware_->on_deactivate();
+    hardware_->stop();
     hardware_active_ = false;
   }
 }
@@ -386,7 +378,7 @@ std::string ControllerManagerNode::state_text(State state) const { return state_
 
 void ControllerManagerNode::update() {
   if (external_hardware_) {
-    return;  // ControlManager가 update(time, period)를 직접 호출한다
+    return;  // DeviceManager 가 update(time, period)를 직접 호출한다
   }
   std::lock_guard<std::mutex> lock(mutex_);
   if (!hardware_active_) {

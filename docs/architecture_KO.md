@@ -8,7 +8,7 @@
 
 ```mermaid
 flowchart TB
-    CM["ControlManager<br/>루프"] -- "read() · write()" --> CTL["Control<br/>장치마다 하나"]
+    CM["DeviceManager<br/>루프"] -- "read() · write()" --> CTL["Control<br/>장치마다 하나"]
     CM -- "hook: update(time, period)" --> CMN["ControllerManagerNode"]
     CTL --- V["state · command 인터페이스<br/>함께 쓰는 atomic 값"]
     CMN -- "update()" --> K["켜져 있는 controller"]
@@ -16,13 +16,13 @@ flowchart TB
     SRV["서비스<br/>list · load<br/>configure · switch"] --> CMN
 ```
 
-이 그림은 진짜 로봇에서 쓰는 외부 방식이다. 직접 소유 방식에는 `ControlManager`가 없고, `ControllerManagerNode`의 타이머가 읽기 · 갱신 · 쓰기를 모두 한다([두 가지 실행 방식](control_KO.md#두-가지-실행-방식)).
+이 그림은 진짜 로봇에서 쓰는 외부 방식이다. 직접 소유 방식에는 `DeviceManager`가 없고, `ControllerManagerNode`의 타이머가 읽기 · 갱신 · 쓰기를 모두 한다([두 가지 실행 방식](control_KO.md#두-가지-실행-방식)).
 
 | 부품 | 코드 | 하는 일 |
 |---|---|---|
-| 인터페이스 | `StateInterface`, `CommandInterface` (`control.hpp`) | 이름 붙은 `std::atomic<double>` 하나씩. 하드웨어와 controller가 함께 쓴다 |
-| 하드웨어 | `Control`, `ControlRegistry` (`control.hpp`) | 장치 → state, command → 장치로 값을 옮긴다. 프로젝트나 드라이버 저장소가 만든다 |
-| 루프 | `ControlManager` (`control_manager.hpp`) | `Control`마다 정해진 읽기 · 쓰기 주기로 부르고, 그 사이에 hook을 부른다 |
+| 인터페이스 | `StateInterface`, `CommandInterface` (srf-engine) | 이름 붙은 `std::atomic<double>` 하나씩. 하드웨어와 controller가 함께 쓴다 |
+| 하드웨어 | `Control`, `ControlRegistry` (srf-engine) | 장치 → state, command → 장치로 값을 옮긴다. 프로젝트나 드라이버 저장소가 만든다 |
+| 루프 | `srf_engine::device::DeviceManager` | `Control`마다 정해진 읽기 · 쓰기 주기로 부르고, 그 사이에 hook을 부른다 |
 | 관리자 | `ControllerManagerNode` (`nodes/controller_manager_node.hpp`) | controller를 올리고, 설정하고, 바꿔 끼운다. 같은 command를 쓰는 controller 둘이 함께 켜지는 것은 막는다 |
 | controller | `Controller`와 `controllers/`의 네 가지 | 토픽과 액션을 command로, state를 토픽으로 바꾼다 |
 
@@ -30,14 +30,14 @@ flowchart TB
 
 | 일 | 스레드 |
 |---|---|
-| 루프, 실제 시간 | `ControlManager`의 스레드 하나, steady clock 기준 |
+| 루프, 실제 시간 | `DeviceManager`의 스레드 하나, steady clock 기준 |
 | 루프, 시뮬레이션 시간 | 자기 스레드가 없다. 시간을 진행시키는 스레드에서 돈다 |
 | 루프, 직접 소유 방식 | srf-engine의 executor (노드의 타이머) |
 | `cmd_vel`, `arm_joint_command` | srf-engine의 executor |
 | 관리자의 서비스 | 부른 쪽의 스레드 |
 | trajectory goal | 액션 서버의 작업 스레드. 궤적을 넘겨주고 기다리기만 한다 |
 
-`ControllerManagerNode`의 mutex 하나가 controller들을 지킨다. 그래서 갱신 도중에 controller가 바뀌는 일이 없고, controller를 올리거나 바꾸는 동안 루프는 기다린다. `ControlManager`는 한 주기 동안 자기 mutex를 잡고 있어서 `add`와 `remove`는 그 주기가 끝나기를 기다린다. hook 안에서는 이 둘을 부르지 않는다.
+`ControllerManagerNode`의 mutex 하나가 controller들을 지킨다. 그래서 갱신 도중에 controller가 바뀌는 일이 없고, controller를 올리거나 바꾸는 동안 루프는 기다린다. `DeviceManager`는 한 주기 동안 자기 mutex를 잡고 있어서 `add`와 `remove`는 그 주기가 끝나기를 기다린다. hook 안에서는 이 둘을 부르지 않는다.
 
 ## 흐름
 
@@ -45,7 +45,7 @@ flowchart TB
 
 ```mermaid
 sequenceDiagram
-    participant L as ControlManager
+    participant L as DeviceManager
     participant H as Control
     participant M as ControllerManagerNode
     participant C as 켜져 있는 controller

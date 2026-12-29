@@ -29,7 +29,7 @@ class ForwardCommandController final : public Controller {
 
   struct Joint {
     std::string name;
-    std::shared_ptr<CommandInterface> command;
+    std::shared_ptr<device::CommandInterface> command;
   };
 
   std::vector<Joint> joints_;

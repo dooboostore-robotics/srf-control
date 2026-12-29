@@ -71,7 +71,7 @@ void JointStateBroadcaster::update(double time, double period) {
     message.name.push_back(joint);
     message.position.push_back(state->get());
   }
-  const auto fill = [](const std::vector<std::shared_ptr<StateInterface>>& states, std::vector<double>& out) {
+  const auto fill = [](const std::vector<std::shared_ptr<device::StateInterface>>& states, std::vector<double>& out) {
     out.reserve(states.size());
     for (const auto& state : states) {
       out.push_back(state ? state->get() : std::numeric_limits<double>::quiet_NaN());
