@@ -206,7 +206,7 @@ An app can derive from it, register its class under `joint_trajectory_controller
 
 | Virtual function | Default | Description |
 |---|---|---|
-| `refusal(goal)` | `""` | Why this goal must not run. A reason ends it as aborted with `INVALID_GOAL` |
+| `refusal(goal)` | `""` | Why this goal must not run. A reason ends it as aborted with `INVALID_TRAJECTORY` |
 | `stopped()` | `""` | Why the arm cannot follow now (E-STOP, no torque). Asked all the time while a goal runs, and before `refusal()`. A reason ends the goal as aborted with `INVALID_GOAL`, and the arm holds. Without it that goal ends as `SUCCESSFUL` when its time is over |
 | `held(measured)` | `measured` | Where to stand when the arm stops, and where a trajectory starts from. For motors that hang below their target |
 | `newest_only()` | `false` | A new goal takes the place of the running one, as in ros2_controllers |

@@ -403,7 +403,7 @@ SRF_TEST(joint_trajectory_controller_refuses_what_the_app_refuses) {
   TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
   const auto refused = client.send_goal(one_point(1.0, 0.1))->result(5.0);
   CHECK(refused.status == srf_engine::GoalStatus::Aborted);
-  CHECK_EQ(std::string("-1 too far for joint1"), said(refused));
+  CHECK_EQ(std::string("-6 too far for joint1"), said(refused));
   CHECK(client.send_goal(one_point(0.3, 0.1, "nobody"))->result(5.0).status == srf_engine::GoalStatus::Aborted);  // a joint that it does not have
   CHECK(arm.at() == 0.0);
   CHECK(client.send_goal(one_point(0.3, 0.1))->result(5.0).status == srf_engine::GoalStatus::Succeeded);

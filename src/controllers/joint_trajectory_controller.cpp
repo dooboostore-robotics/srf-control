@@ -310,9 +310,10 @@ srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController
   });
   srf_engine::msgs::control::FollowJointTrajectoryResult result;
   std::string error = stopped();
-  if (error.empty()) error = refusal(handle.goal());
-  if (!error.empty()) {
-    result.error_code = srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL;
+  const bool standing = !error.empty();
+  if (!standing) error = refusal(handle.goal());
+  if (!error.empty()) {  // 코드가 다르다: 팔이 서 있는 것과, 이 궤적만 안 되는 것
+    result.error_code = standing ? srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL : srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_TRAJECTORY;
     result.error_string = error;
     handle.abort();
     context().node->logger().warn("joint_trajectory_controller: %s", error.c_str());
