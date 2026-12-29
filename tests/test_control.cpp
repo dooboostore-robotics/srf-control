@@ -346,8 +346,12 @@ using TrajectoryClient = srf_engine::ActionClient<FollowJointTrajectoryGoal, srf
 class CarefulController final : public srf_control::JointTrajectoryController {
  protected:
   std::string refusal(const FollowJointTrajectoryGoal& goal) const override { return goal.trajectory.points.at(0).positions.at(0) > 0.9 ? "too far for " + joints().at(0) : std::string(); }
+  std::string stopped() const override { return halted ? "halted" : ""; }
   bool newest_only() const override { return true; }
   bool needs_sender() const override { return true; }
+
+ public:
+  static inline std::atomic<bool> halted{false};
 };
 
 template <class Trajectory>
@@ -403,6 +407,23 @@ SRF_TEST(joint_trajectory_controller_refuses_what_the_app_refuses) {
   CHECK(client.send_goal(one_point(0.3, 0.1, "nobody"))->result(5.0).status == srf_engine::GoalStatus::Aborted);  // a joint that it does not have
   CHECK(arm.at() == 0.0);
   CHECK(client.send_goal(one_point(0.3, 0.1))->result(5.0).status == srf_engine::GoalStatus::Succeeded);
+}
+
+// 팔이 가던 중에 서면 (E-STOP, 토크가 풀렸다) 성공으로 끝나지 않고 거기 선다. 서 있는 동안 온 것도 안 간다
+SRF_TEST(joint_trajectory_controller_ends_a_goal_that_the_arm_cannot_follow) {
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  const auto going = client.send_goal(one_point(0.8, 1.0));
+  sleep_ms(300);
+  CarefulController::halted = true;
+  const auto outcome = going->result(0.5);
+  const double there = arm.at();
+  const auto refused = client.send_goal(one_point(0.5, 0.1))->result(1.0);
+  sleep_ms(200);
+  CarefulController::halted = false;
+  CHECK(outcome.status == srf_engine::GoalStatus::Aborted && refused.status == srf_engine::GoalStatus::Aborted);
+  CHECK(said(outcome) == "-1 halted" && said(refused) == "-1 halted");
+  CHECK(there > 0.05 && there < 0.6 && arm.at() == there);
 }
 
 // 첫 점이 나중이면 그때까지 지금 자리에서 고르게 간다 (ros2_controllers 처럼): 바로 시키면 빠르기도 길도 부탁한 것이 아니다

@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Hardware control, moved out of [srf-engine](https://github.com/dooboostore-robotics/srf-engine) with its tests and docs: `Control`, `ControlManager`, `Controller`, `ControllerManagerNode`, `JointStateBroadcaster`, `JointTrajectoryController`, `ForwardCommandController`, `DiffDriveController` (were `srf_engine::control::`, headers `srf_engine/control/`; now `srf_control::`, headers `srf_control/`, `srf_control/nodes/` and `srf_control/controllers/`). Node names, topics, services, parameters and behaviour are unchanged. The service messages stay in srf-engine (`srf_engine::msgs::controller_manager_msgs`).
 - `ControlManager(context)`: the app owns the manager and hands it to its hardware nodes (it was `Context::controls()`; `set_time_source` is gone, the context's time source is always used).
-- `JointTrajectoryController` can be derived from: `refusal()` refuses a goal with a reason, `held()` says where to stand, `newest_only()` lets a new goal replace the running one, `needs_sender()` cancels a goal when the App that sent it is gone. Without them it behaves as before.
+- `JointTrajectoryController` can be derived from: `refusal()` refuses a goal with a reason, `held()` says where to stand, `newest_only()` lets a new goal replace the running one, `needs_sender()` cancels a goal when the App that sent it is gone, `stopped()` ends a goal that the arm cannot follow any more (E-STOP, no torque). Without them it behaves as before.
 
 ### Changed
 

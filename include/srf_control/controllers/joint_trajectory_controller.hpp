@@ -35,6 +35,8 @@ class JointTrajectoryController : public Controller {
   [[nodiscard]] const std::vector<std::string>& joints() const { return joints_; }
   // 목표가 가기 전에 한 번 (한계 · 빠르기 · 충돌 …): 빈 글이면 가고, 아니면 그 까닭으로 거절한다 (INVALID_GOAL)
   [[nodiscard]] virtual std::string refusal(const srf_engine::msgs::control::FollowJointTrajectoryGoal& /*goal*/) const { return {}; }
+  // 가는 동안 자꾸, 새 목표에는 refusal() 보다 먼저: 팔이 따라갈 수 없는 까닭 (E-STOP, 토크 없음). 글이 있으면 그 까닭으로 aborted. 없으면 안 움직인 팔의 목표가 시간이 지나 성공으로 끝난다
+  [[nodiscard]] virtual std::string stopped() const { return {}; }
   // 지금 세우면 쥘 자리, joints() 차례. 첫 점까지의 길도 여기서 시작한다. 무게로 처지는 팔은 명령한 자리를 준다: 잰 자리를 쥐면 한 번 더 처진다
   [[nodiscard]] virtual std::vector<double> held(const std::vector<double>& measured) const { return measured; }
   [[nodiscard]] virtual bool newest_only() const { return false; }   // 새 목표가 앞의 것을 대신한다 (ros2_controllers 처럼). 아니면 차례로 돈다

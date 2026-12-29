@@ -207,6 +207,7 @@ Active인 controller만 `update(time, period)`를 받는다. `time`은 노드 �
 | 가상 함수 | 기본 | 설명 |
 |---|---|---|
 | `refusal(goal)` | `""` | 이 goal이 가면 안 되는 까닭. 까닭을 주면 `INVALID_GOAL`과 함께 aborted로 끝난다 |
+| `stopped()` | `""` | 팔이 지금 따라갈 수 없는 까닭 (E-STOP, 토크 없음). goal이 도는 동안 계속, 새 goal에는 `refusal()`보다 먼저 묻는다. 까닭을 주면 `INVALID_GOAL`과 함께 aborted로 끝나고 팔은 그 자리를 쥔다. 없으면 그런 goal이 시간이 지나 `SUCCESSFUL`로 끝난다 |
 | `held(measured)` | `measured` | 팔이 멈출 때 서 있을 자리이자 궤적이 출발하는 자리. 모터가 목표보다 아래로 처지는 팔을 위한 것이다 |
 | `newest_only()` | `false` | 새 goal이 돌고 있는 goal의 자리를 대신한다. ros2_controllers와 같다 |
 | `needs_sender()` | `false` | goal을 보낸 App이 사라지면 goal을 취소한다 |

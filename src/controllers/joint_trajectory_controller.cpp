@@ -309,8 +309,9 @@ srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController
     if (app == sender) gone->store(true);
   });
   srf_engine::msgs::control::FollowJointTrajectoryResult result;
-  std::string error;
-  if (error = refusal(handle.goal()); !error.empty()) {
+  std::string error = stopped();
+  if (error.empty()) error = refusal(handle.goal());
+  if (!error.empty()) {
     result.error_code = srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL;
     result.error_string = error;
     handle.abort();
@@ -342,6 +343,15 @@ srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController
       done_.store(true);
       result.error_code = srf_engine::msgs::control::FollowJointTrajectoryResult::SUCCESSFUL;
       result.error_string = "canceled";
+      return result;
+    }
+    if (auto why = stopped(); !why.empty()) {
+      apply_hold();
+      done_.store(true);
+      result.error_code = srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL;
+      result.error_string = std::move(why);
+      handle.abort();
+      context().node->logger().warn("joint_trajectory_controller: %s", result.error_string.c_str());
       return result;
     }
     if ((!running_.load() || !active_.load()) && !done_.load()) {  // 가던 중이나 시작 전에 controller 가 꺼졌거나 하드웨어가 끊겼다
