@@ -7,7 +7,7 @@
 
 #include "srf_engine/msgs.hpp"
 #include "srf_control/controller.hpp"
-#include "srf_engine/topic.hpp"
+#include "srf_engine/topic/subscription.hpp"
 
 namespace srf_control {
 

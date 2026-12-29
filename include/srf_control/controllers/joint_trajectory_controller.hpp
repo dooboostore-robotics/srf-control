@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "srf_engine/action.hpp"
+#include "srf_engine/action/action_server.hpp"
 #include "srf_engine/msgs/control_msgs.hpp"
 #include "srf_control/controller.hpp"
 
