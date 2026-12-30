@@ -219,11 +219,12 @@ Active인 controller만 `update(time, period)`를 받는다. `time`은 노드 �
 | `state_topic` | `<name>/state` | 목표 / 실제 / 오차, 약 10 Hz |
 | `command_topic` (ro) | `""` | 정하면 명령을 그 토픽에 `JointState`로 내고(`QOS_COMMAND`) command 인터페이스는 차지하지 않는다. 예: ForwardCommandController에 먹일 때 |
 | `goal_time_tolerance` | `0.5` (s, ≥ 0) | 궤적이 끝난 뒤 다 된 것으로 볼 때까지 더 주는 시간 |
+| `max_stamp_ahead` | `3.0` (s, ≥ 0) | `header.stamp`가 이보다 먼 앞날인 goal은 거절한다. ros2_controllers에 없는 우리 것이다: 시계가 틀리면 팔이 끝없이 기다린다 |
 | `enable_state` | `true` | `state_topic`을 낸다. 실행 중에 켜고 끌 수 있다 |
 | `enable_command` | `true` | `command_topic`을 낸다. 실행 중에 켜고 끌 수 있다. `command_topic`을 정했을 때만 선언된다 |
 
 - 점과 점 사이의 위치는 직선으로 보간한다. 첫 점이 0초보다 늦으면 팔은 지금 자리에서 그 점까지 그 시간 동안 간다. 0초의 첫 점은 바로 명령이 되므로 지금 자세여야 한다.
-- 궤적의 `header.stamp`는 시작하는 시각이다. controller가 있는 App의 시계로 읽고, 뜻은 ros2_controllers와 같다. 0이면 지금 시작한다. 앞날이면 그때까지 앞의 길을 그대로 가다가 (서 있던 팔은 그대로 서 있다가) 그 시각에 이어받는다. 그래서 미리 보낸 goal은 `refusal()`이 얼마나 오래 보든 제때 떠난다. 지난 시각이면 이미 지난 점은 건너뛰고 남은 첫 점으로 곧게 간다. 모두 지났으면 `INVALID_TRAJECTORY`다. goal은 왔을 때 보고, 떠날 때 다시 보지는 않는다. 기다리는 동안에도 새 goal, 취소, `stopped()`가 늘 이긴다.
+- 궤적의 `header.stamp`는 시작하는 시각이다. controller가 있는 App의 시계로 읽고, 뜻은 ros2_controllers와 같다. 0이면 지금 시작한다. 앞날이면 그때까지 앞의 길을 그대로 가다가 (서 있던 팔은 그대로 서 있다가) 그 시각에 이어받는다. 그래서 미리 보낸 goal은 `refusal()`이 얼마나 오래 보든 제때 떠난다. 지난 시각이면 이미 지난 점은 건너뛰고 남은 첫 점으로 곧게 간다. 다만 그 구간을 원래보다 1.5배 넘게 빨리 가야 하면 너무 늦게 온 goal이라 거절한다. 모두 지났거나 `max_stamp_ahead`보다 먼 앞날이어도 거절한다. 셋 다 `INVALID_TRAJECTORY`이고, 먼 앞날과 늦은 goal의 거절은 ros2_controllers에 없는 우리 것이다. goal은 왔을 때 보고, 떠날 때 다시 보지는 않는다. 기다리는 동안에도 새 goal, 취소, `stopped()`가 늘 이긴다. 새 goal을 받아들이면 앞의 goal은 바로 취소로 끝나지만, 팔은 그 시각까지 앞의 길을 간다. `command_topic`을 쓰면 stamp는 0으로 둔다: 그 토픽을 받는 쪽에는 따로 시간 제한이 있다.
 - controller가 켜져 있지 않으면 goal을 거절한다. 빈 궤적, 빠진 관절, 개수가 맞지 않는 position, 거꾸로 가는 시간은 `INVALID_TRAJECTORY`로 끝난다.
 - **도착했는지는 보지 않는다**: 궤적 시간에 파라미터 `goal_time_tolerance`를 더한 시간이 지나면 `SUCCESSFUL`로 끝난다. goal 안의 `path_tolerance`, `goal_tolerance`, `goal_time_tolerance`는 쓰지 않는다.
 - goal은 하나씩 차례로 돈다. 새 goal은 돌고 있는 것이 끝날 때까지 기다린다. 바꾸려면 돌고 있는 것을 먼저 취소한다. `newest_only()`면 `refusal()`이 새 goal을 보는 동안 돌던 goal이 그대로 간다. 받아들이면 보기 시작한 지 0.03초 뒤(오래 걸리면 더 뒤)에 `start`였던 바로 그 자리에서 멈추지 않고 이어받고, 앞의 것은 `INVALID_GOAL`과 함께 취소로 끝난다 (ros2_controllers는 코드는 같고 상태가 aborted다). 거절하면 돌던 것이 끝까지 간다. ros2_controllers와 같다. 그래서 긴 길을 보내는 앱은 새 goal이 거절되면 직접 취소해야 한다. "지금 자리"를 새 goal로 보내 세우는 방법은 믿으면 안 된다. 그 goal도 거절될 수 있다. 취소를 쓴다. 길을 받아들인 뒤에 둘레가 바뀐 것(사람, 책상, 벨트의 물건)은 그 길에 다시 검사하지 않는다. 거의 같이 온 goal들은 늘 마지막으로 받은 것이 이긴다. 보는 동안 그 goal을 취소하거나, E-STOP 같은 `stopped()`, 하드웨어의 끊김, 꺼짐이 오면 팔이 서고 새 goal은 가지 않는다. 다 보기 전에 까닭이 풀려도 그렇다. 돌던 goal만 취소되거나 그것을 보낸 App만 사라지면 팔이 서고, 새 goal은 받아들여지면 팔이 선 자리에서 출발한다. 아직 볼 차례를 기다리는 goal을 취소하면 그것만 가지 않는다. 팔은 가던 길을 계속 간다.

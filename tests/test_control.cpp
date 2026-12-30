@@ -562,14 +562,30 @@ SRF_TEST(joint_trajectory_controller_starts_at_the_stamp) {
   CHECK_NEAR(0.0, arm.at(), 1e-9);
   // 늦게 온 길: 지난 점 (0.9) 은 건너뛰고 남은 것만
   auto late = one_point(0.9, 0.2);
-  late.trajectory.points.push_back({{0.4}, {}, {}, {}, 1.0});
+  late.trajectory.points.push_back({{0.1}, {}, {}, {}, 1.0});
   double top = 0.0;
   const double began = arm.context.now();
   const auto third = client.send_goal(at(late, began - 0.5));
   while (third->status() == srf_engine::GoalStatus::Accepted) top = std::max(top, arm.at()), sleep_ms(2);
   CHECK(third->status() == srf_engine::GoalStatus::Succeeded);
   CHECK(arm.context.now() - began < 0.7);
-  CHECK_NEAR(0.4, top, 1e-9);
+  CHECK_NEAR(0.1, top, 1e-9);
+  // 가던 팔에 늦게 온 길: 있던 자리에서 튀지 않고 남은 점으로
+  const auto before = client.send_goal(one_point(0.9, 1.6));  // 0.5 rad/s
+  sleep_ms(200);
+  auto turned = one_point(0.9, 0.2);
+  turned.trajectory.points.push_back({{0.0}, {}, {}, {}, 1.2});
+  double last = arm.at(), most = 0.0;
+  const auto fourth = client.send_goal(at(turned, arm.context.now() - 0.3));
+  while (fourth->status() == srf_engine::GoalStatus::Accepted) most = std::max(most, std::abs(arm.at() - last)), last = arm.at(), sleep_ms(2);
+  CHECK(fourth->status() == srf_engine::GoalStatus::Succeeded && before->result(1.0).status == srf_engine::GoalStatus::Canceled);
+  CHECK(most < 0.05);
+  CHECK_NEAR(0.0, arm.at(), 1e-9);
+  // 남은 첫 점이 코앞이면 거절: 0.4 rad 을 0.1 s 에 가야 한다
+  CHECK_EQ(std::string("the trajectory came too late: the arm would have to hurry to its next point"), said(client.send_goal(at(one_point(0.4, 1.0), arm.context.now() - 0.9))->result(1.0)).substr(3));
+  // 너무 먼 앞날
+  CHECK_EQ(std::string("header.stamp is more than max_stamp_ahead in the future"), said(client.send_goal(at(one_point(0.4, 1.0), arm.context.now() + 60.0))->result(1.0)).substr(3));
+  CHECK_NEAR(0.0, arm.at(), 1e-9);
   // 다 지난 길은 거절되고, 가던 길은 그대로 간다
   const auto going = client.send_goal(one_point(0.0, 0.8));
   sleep_ms(200);

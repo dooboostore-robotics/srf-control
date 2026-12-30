@@ -47,6 +47,8 @@ bool JointTrajectoryController::on_init(ControllerContext& context) {
   if (!command_topic_.value().empty()) context.node->switch_topic(command_topic_.value(), {.parameter = context.name + ".enable_command", .warning = "팔이 궤적을 따라가지 않는다"});
   goal_time_tolerance_ = context.node->declare_parameter<double>(
       context.name + ".goal_time_tolerance", 0.5, [](double value) { return value >= 0.0; });
+  max_stamp_ahead_ = context.node->declare_parameter<double>(
+      context.name + ".max_stamp_ahead", 3.0, [](double value) { return value >= 0.0; });
   std::string action_name = action_name_.value();
   if (action_name.find('/') == std::string::npos) {
     action_name = context.name + "/" + action_name;
@@ -295,10 +297,40 @@ srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController
   return result;
 }
 
+std::string JointTrajectoryController::skip_past(srf_engine::msgs::control::JointTrajectory& trajectory, double when, const std::vector<double>& from) const {
+  auto& points = trajectory.points;
+  const double past = when - trajectory.header.stamp;
+  if (past <= 0.0 || points.empty()) return {};
+  Trajectory asked;
+  std::string error;
+  if (!read({trajectory, {}, {}, {}}, asked, error)) return error;
+  asked.begin(0.0, from);
+  const auto first = std::find_if(points.begin(), points.end(), [past](const auto& point) { return point.time_from_start >= past; });
+  if (first == points.end()) return "the trajectory ends in the past";
+  const auto next = static_cast<std::size_t>(std::find_if(asked.times.begin(), asked.times.end(), [past](double time) { return time >= past; }) - asked.times.begin());
+  const double left = asked.times[next] - past, whole = next > 0 ? asked.times[next] - asked.times[next - 1] : 0.0;
+  double fastest = 0.0, farthest = 0.0;  // 원래 길의 그 구간 (rad/s), 여기서 그 점까지 (rad)
+  for (std::size_t i = 0; i < from.size(); ++i) {
+    if (whole > 0.0) fastest = std::max(fastest, std::abs(asked.positions[i][next] - asked.positions[i][next - 1]) / whole);
+    farthest = std::max(farthest, std::abs(asked.positions[i][next] - from[i]));
+  }
+  constexpr double kHurry = 1.5;  // 배: stamp 에 지금을 적어 보내면 늘 몇 십 ms 늦다. 그만큼은 봐 준다. 빠르기의 한계는 refusal() 이 따로 본다
+  if (farthest > kHurry * fastest * left + 1e-6) return "the trajectory came too late: the arm would have to hurry to its next point";
+  points.erase(points.begin(), first);
+  for (auto& point : points) point.time_from_start -= past;
+  trajectory.header.stamp = when;
+  return {};
+}
+
 JointTrajectoryController::Taken JointTrajectoryController::take(Handle& handle, const std::atomic<bool>& gone, std::string& error) {
   constexpr double kAhead = 0.03;  // s: 가던 팔은 이만큼 뒤의 자리에서 잇는다. 그 안에 다 봐야 한다
   const auto& clock = *context().node;
   const double stamp = handle.goal().trajectory.header.stamp;  // ros2_controllers: 0 이면 지금, 앞날이면 그때까지 앞의 길을 간다
+  const bool timed = stamp != 0.0;
+  if (stamp > clock.now() + max_stamp_ahead_.value()) {
+    error = "header.stamp is more than max_stamp_ahead in the future";
+    return Taken::Refused;
+  }
   std::uint64_t holds = 0, lost = 0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -308,29 +340,19 @@ JointTrajectoryController::Taken JointTrajectoryController::take(Handle& handle,
   for (int tries = 0; tries < 4; ++tries) {
     if (error = stopped(); !error.empty()) return Taken::Standing;
     std::vector<double> start;
-    double when = clock.now();
-    const double began = when;
-    if (stamp != 0.0) when = std::max(when + ahead, stamp);  // 서 있던 팔도 정한 때에 떠난다
+    const double began = clock.now(), when = std::max(began + ahead, stamp);  // 때가 없는 길로 서 있던 팔이 떠나면 다 본 때가 대신한다
+    std::vector<double> from;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       holds = holds_;
       if (!path_.empty()) {
-        when = stamp != 0.0 ? when : when + ahead;
         const auto next = std::find_if(path_.rbegin(), path_.rend(), [when](const Trajectory& one) { return one.start <= when; });
         start = (next == path_.rend() ? path_.front() : *next).at(when);
       }
+      from = start.empty() ? held(actual_) : start;
     }
     auto goal = handle.goal();
-    auto& points = goal.trajectory.points;
-    if (const double past = when - stamp; stamp != 0.0 && past > 0.0 && !points.empty()) {  // 늦게 온 길: 지난 점은 건너뛴다
-      std::erase_if(points, [past](const auto& point) { return point.time_from_start < past; });
-      if (points.empty()) {
-        error = "the trajectory ends in the past";
-        return Taken::Refused;
-      }
-      for (auto& point : points) point.time_from_start -= past;
-      goal.trajectory.header.stamp = when;
-    }
+    if (timed && !(error = skip_past(goal.trajectory, when, from)).empty()) return Taken::Refused;
     if (error = refusal(goal, start); !error.empty()) return Taken::Refused;
     Trajectory path;
     if (!read(goal, path, error)) return Taken::Refused;
@@ -343,11 +365,11 @@ JointTrajectoryController::Taken JointTrajectoryController::take(Handle& handle,
     }
     if (handle.order() < newest_) return Taken::Older;
     const double now = clock.now();
-    if (holds_ != holds || ((!start.empty() || stamp != 0.0) && now >= when)) {  // 본 자리에서 시작할 수 없다
+    if (holds_ != holds || ((!start.empty() || timed) && now >= when)) {  // 본 자리에서 시작할 수 없다
       ahead = std::max(ahead, 2.0 * (now - began));
       continue;
     }
-    path.begin(start.empty() && stamp == 0.0 ? now : when, start.empty() ? held(actual_) : start);
+    path.begin(start.empty() && !timed ? now : when, start.empty() ? held(actual_) : start);
     path.id = newest_ = handle.order();
     std::erase_if(path_, [&path](const Trajectory& one) { return one.start >= path.start; });
     path_.push_back(std::move(path));

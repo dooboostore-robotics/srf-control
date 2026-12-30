@@ -64,6 +64,8 @@ class JointTrajectoryController : public Controller {
   enum class Taken { Yes, Refused, Standing, Canceled, Lost, Older };
 
   [[nodiscard]] bool read(const srf_engine::msgs::control::FollowJointTrajectoryGoal& goal, Trajectory& out, std::string& error) const;
+  // stamp 가 when 보다 앞이면 이미 지난 점을 빼고 시간을 when 부터로 고친다. 글이 있으면 못 간다: 다 지났거나, from 에서 남은 첫 점까지 원래 길의 그 구간보다 많이 서둘러야 한다
+  [[nodiscard]] std::string skip_past(srf_engine::msgs::control::JointTrajectory& trajectory, double when, const std::vector<double>& from) const;
   // 새 길을 보고 앞의 길에 잇는다. 보는 동안 앞의 길은 그대로 간다. 본 그대로의 자리와 때에서만 이어지고, 그새 팔이 섰거나 때를 놓쳤으면 다시 본다
   [[nodiscard]] Taken take(Handle& handle, const std::atomic<bool>& gone, std::string& error);
   bool apply_hold(std::uint64_t only = 0);  // only: 가장 새 길이 이것일 때만. 아니면 false
@@ -80,6 +82,7 @@ class JointTrajectoryController : public Controller {
   srf_engine::Parameter<std::string> state_topic_;
   srf_engine::Parameter<std::string> command_topic_;  // 비어 있지 않으면 command interface 대신 이 토픽 (JointState) 으로 낸다 — srf-mux 의 JointStateMuxNode 입력
   srf_engine::Parameter<double> goal_time_tolerance_;
+  srf_engine::Parameter<double> max_stamp_ahead_;  // s: header.stamp 가 이보다 먼 앞날이면 거절한다
 
   mutable std::mutex mutex_;
   std::condition_variable changed_;   // newest_ 가 바뀌었다
