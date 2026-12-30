@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- `JointTrajectoryController` with `newest_only()`: the arm no longer stands while `refusal()` looks at the next goal. With goals at 50 Hz and a collision check of some ms it stood about half of the time. The path before goes on until the new one takes over, and also when the new one is refused, as in ros2_controllers. **Breaking**: `refusal(goal, start)` gets the place where the new path begins.
+- `JointTrajectoryController` with `newest_only()`: the arm no longer stands while `refusal()` looks at the next goal. With goals at 50 Hz and a collision check of some ms it stood about half of the time. The path before goes on until the new one takes over, and also when the new one is refused, as in ros2_controllers. **Breaking**: `refusal(goal, start)` gets the place where the new path begins. Of goals that come close together the last one received wins, and a `stopped()` during the look ends the new goal also when it is over before the look ends.
 
 - `JointTrajectoryController`: a trajectory whose first point is later than 0 s made the arm jump to that point at once. It now goes there in that time, as in ros2_controllers.
 - `JointTrajectoryController`: with a `Control` run by `ControlManager`, it took the joint positions before the first `read()`, 0, as the pose to hold, and pulled the arm to zero at start. It now commands nothing and refuses goals until the hardware has been read.

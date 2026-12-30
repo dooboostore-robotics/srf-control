@@ -79,7 +79,7 @@ bool JointTrajectoryController::on_deactivate() {
   active_.store(false);
   apply_hold();
   std::lock_guard<std::mutex> lock(mutex_);
-  ++lost_;
+  ++lost_, stopped_by_.clear();
   return true;
 }
 
@@ -206,9 +206,15 @@ std::vector<double> JointTrajectoryController::Trajectory::at(double time) const
 void JointTrajectoryController::update(double time, double period) {
   (void)period;
   std::vector<double> desired;
-  bool finished = false;
+  bool finished = false, looking = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    looking = newcomer_ != nullptr;
+  }
+  const std::string why = looking ? stopped() : std::string();  // 길을 보는 동안의 짧은 멈춤도 놓치지 않는다. 서 있는 팔에는 지켜볼 execute() 가 없다
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!why.empty()) ++lost_, stopped_by_ = why;
     for (std::size_t i = 0; i < states_.size(); ++i) {
       actual_[i] = states_[i]->get();
     }
@@ -221,7 +227,7 @@ void JointTrajectoryController::update(double time, double period) {
     const bool ok = context().hardware->read_ok();
     if (!ok || !hardware_ok_.load()) {
       if (!path_.empty()) context().node->logger().warn("joint_trajectory_controller: 하드웨어가 끊겨 가던 궤적을 취소한다");
-      path_.clear(), ++holds_, ++lost_;
+      path_.clear(), ++holds_, ++lost_, stopped_by_.clear();
       hold_ = held(actual_);
     }
     hardware_ok_.store(ok);
@@ -284,7 +290,7 @@ srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController
   return result;
 }
 
-JointTrajectoryController::Taken JointTrajectoryController::take(Handle& handle, const std::atomic<bool>& gone, std::uint64_t& id, std::string& error) {
+JointTrajectoryController::Taken JointTrajectoryController::take(Handle& handle, const std::atomic<bool>& gone, std::string& error) {
   constexpr double kAhead = 0.03;  // s: 가던 팔은 이만큼 뒤의 자리에서 잇는다. 그 안에 다 봐야 한다
   const auto& clock = *context().node;
   Trajectory path;
@@ -318,14 +324,18 @@ JointTrajectoryController::Taken JointTrajectoryController::take(Handle& handle,
     if (error = stopped(); !error.empty()) return Taken::Standing;  // 보는 동안 섰다
     std::lock_guard<std::mutex> lock(mutex_);
     if (handle.is_cancel_requested() || gone.load()) return Taken::Canceled;
-    if (!active_.load() || lost_ != lost) return Taken::Lost;
+    if (!active_.load() || lost_ != lost) {  // 그새 풀렸어도 이 길은 끝났다: 멈춘 뒤에는 새로 시켜야 간다
+      error = stopped_by_;
+      return error.empty() ? Taken::Lost : Taken::Standing;
+    }
+    if (handle.order() < newest_) return Taken::Older;
     const double now = clock.now();
     if (holds_ != holds || (!start.empty() && now >= when)) {  // 본 자리에서 시작할 수 없다
       ahead = std::max(ahead, 2.0 * (now - began));
       continue;
     }
     path.begin(start.empty() ? now : when, start.empty() ? held(actual_) : start);
-    path.id = id = ++newest_;
+    path.id = newest_ = handle.order();
     std::erase_if(path_, [&path](const Trajectory& one) { return one.start >= path.start; });
     path_.push_back(std::move(path));
     changed_.notify_all();
@@ -363,20 +373,30 @@ srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController
     context().node->logger().warn("joint_trajectory_controller: %s", result.error_string.c_str());
     return result;
   };
-  std::uint64_t mine = 0;
+  const std::uint64_t mine = handle.order();
   {
     std::lock_guard<std::mutex> one_by_one(checking_);
     if (newest_only() && action_->pending() > 0) return replaced(handle);
-    const auto looking_at = [this](Handle* one) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      newcomer_ = one;
+    if (handle.is_cancel_requested()) return canceled();  // 기다리는 동안 취소됐다: 앞의 길과는 상관없다
+    struct LookingAt {  // refusal() 이 던져도 없어진 목표를 가리키지 않게
+      JointTrajectoryController& self;
+      LookingAt(JointTrajectoryController& controller, const Handle& one) : self(controller) { set(&one); }
+      ~LookingAt() { set(nullptr); }
+      LookingAt(const LookingAt&) = delete;
+      LookingAt& operator=(const LookingAt&) = delete;
+      void set(const Handle* one) {
+        std::lock_guard<std::mutex> lock(self.mutex_);
+        self.newcomer_ = one;
+      }
     };
     std::string error;
-    looking_at(&handle);
-    const auto taken = take(handle, *gone, mine, error);
-    looking_at(nullptr);
+    const auto taken = [&] {
+      const LookingAt looking(*this, handle);
+      return take(handle, *gone, error);
+    }();
     switch (taken) {
       case Taken::Yes: break;
+      case Taken::Older: return replaced(handle);  // 나중에 온 목표가 먼저 봐졌다
       case Taken::Refused: return aborted(srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_TRAJECTORY, error);
       case Taken::Standing: return aborted(srf_engine::msgs::control::FollowJointTrajectoryResult::INVALID_GOAL, error);
       case Taken::Lost: return lost();

@@ -55,16 +55,16 @@ class JointTrajectoryController : public Controller {
     std::vector<std::vector<double>> positions;  // [joint][point]
     double duration = 0.0;
     double start = 0.0;    // 시계의 시각
-    std::uint64_t id = 0;  // 몇 번째로 받아들인 길인가
+    std::uint64_t id = 0;  // 몇 번째로 받은 목표의 길인가 (Handle::order)
 
     [[nodiscard]] std::vector<double> at(double time) const;
     void begin(double when, const std::vector<double>& from);  // 첫 점이 나중이면 거기까지도 길이다: from 에서 고르게
   };
-  enum class Taken { Yes, Refused, Standing, Canceled, Lost };
+  enum class Taken { Yes, Refused, Standing, Canceled, Lost, Older };
 
   [[nodiscard]] bool read(const srf_engine::msgs::control::FollowJointTrajectoryGoal& goal, Trajectory& out, std::string& error) const;
   // 새 길을 보고 앞의 길에 잇는다. 보는 동안 앞의 길은 그대로 간다. 본 그대로의 자리와 때에서만 이어지고, 그새 팔이 섰거나 때를 놓쳤으면 다시 본다
-  [[nodiscard]] Taken take(Handle& handle, const std::atomic<bool>& gone, std::uint64_t& id, std::string& error);
+  [[nodiscard]] Taken take(Handle& handle, const std::atomic<bool>& gone, std::string& error);
   bool apply_hold(std::uint64_t only = 0);  // only: 가장 새 길이 이것일 때만. 아니면 false
   void write_command(double time, const std::vector<double>& values);  // command interface 또는 command_topic
   void publish_state(double time, const std::vector<double>& desired,
@@ -85,8 +85,9 @@ class JointTrajectoryController : public Controller {
   std::deque<Trajectory> path_;       // 앞의 것이 가는 길, 뒤의 것은 제 start 에 이어받는다. 비면 hold_ 를 쥔다
   std::uint64_t newest_ = 0;          // 마지막으로 받아들인 길
   std::uint64_t finished_ = 0;        // 마지막으로 끝까지 간 길
-  std::uint64_t holds_ = 0, lost_ = 0;  // 길을 버리고 선 횟수 · 그 가운데 꺼지거나 끊겨서
-  Handle* newcomer_ = nullptr;        // 지금 보고 있는 목표: 이것을 취소해도 앞의 길이 바로 선다
+  std::uint64_t holds_ = 0, lost_ = 0;  // 길을 버리고 선 횟수 · 보고 있던 길까지 버릴 횟수 (꺼짐, 끊김, stopped())
+  std::string stopped_by_;            // 마지막 lost_ 의 stopped(). 꺼지거나 끊긴 것이면 빈 글
+  const Handle* newcomer_ = nullptr;  // 지금 보고 있는 목표: 이것을 취소해도 앞의 길이 바로 선다
   std::mutex checking_;               // 새 길은 하나씩 본다. mutex_ 보다 먼저 쥔다
   std::vector<double> actual_;
   std::vector<double> desired_;

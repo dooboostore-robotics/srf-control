@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -348,14 +349,20 @@ class CarefulController final : public srf_control::JointTrajectoryController {
   std::string refusal(const FollowJointTrajectoryGoal& goal, const std::vector<double>& start) const override {
     std::this_thread::sleep_for(std::chrono::milliseconds(check_ms));
     starts_at = start.empty() ? -1.0 : start.at(0);
+    if (throws) throw std::runtime_error("the check broke");
     return goal.trajectory.points.at(0).positions.at(0) > 0.9 ? "too far for " + joints().at(0) : std::string();
   }
   std::string stopped() const override { return halted ? "halted" : ""; }
   bool newest_only() const override { return true; }
-  bool needs_sender() const override { return true; }
+  bool needs_sender() const override {
+    if (const int ms = late_ms.exchange(0); ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    return true;
+  }
 
  public:
   static inline std::atomic<bool> halted{false};
+  static inline std::atomic<int> late_ms{0};         // 다음 목표 하나는 볼 차례까지 이만큼 늦는다
+  static inline std::atomic<bool> throws{false};     // refusal() 이 던진다
   static inline std::atomic<int> check_ms{0};        // 충돌을 보는 데 걸리는 시간
   static inline std::atomic<double> starts_at{0.0};  // 마지막으로 본 길이 시작하는 자리. -1: 서 있는 팔
 };
@@ -558,6 +565,7 @@ SRF_TEST(joint_trajectory_controller_hears_a_stop_while_it_checks) {
   stopped_by("cancel all", [&](auto&) { client.cancel_all_goals(); }, nothing);
   stopped_by("cancel the new one", [](auto& next) { next.cancel(); }, nothing);
   stopped_by("halted", [](auto&) { CarefulController::halted = true; }, [] { CarefulController::halted = false; });
+  stopped_by("halted for a moment", [](auto&) { CarefulController::halted = true, sleep_ms(50), CarefulController::halted = false; }, nothing);
   stopped_by("hardware", [&](auto&) { arm.hardware->fail_read = true; }, [&] { arm.hardware->fail_read = false; });
   stopped_by("hardware for a moment", [&](auto&) { arm.hardware->fail_read = true, sleep_ms(30), arm.hardware->fail_read = false; }, nothing);
   stopped_by("deactivated", [&](auto&) { CHECK(arm.manager->switch_controller({}, {"arm"}, 1)); }, [&] { CHECK(arm.manager->switch_controller({"arm"}, {}, 1)); });
@@ -574,6 +582,85 @@ SRF_TEST(joint_trajectory_controller_holds_what_the_app_holds_when_the_hardware_
   const double before = arm.at();
   arm.hardware->fail_read = false;
   CHECK(wait_until([&] { return std::abs(arm.at() - before) > 0.05; }));  // 이 모의 팔은 명령한 자리로 바로 가므로 잰 자리 + 0.1 이 보인다
+}
+
+// 서 있는 팔: 보는 동안 잠깐 멈췄다 풀려도 그 길은 가지 않는다
+SRF_TEST(joint_trajectory_controller_standing_forgets_the_goal_that_was_stopped) {
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  CarefulController::check_ms = 300;
+  const auto next = client.send_goal(one_point(0.5, 0.2));
+  sleep_ms(100);
+  CarefulController::halted = true, sleep_ms(50), CarefulController::halted = false;
+  const auto outcome = next->result(2.0);
+  CHECK(outcome.status == srf_engine::GoalStatus::Aborted && said(outcome).rfind("-1 ", 0) == 0);  // INVALID_GOAL: 이 길이 틀린 것이 아니다
+  CarefulController::check_ms = 0;
+  sleep_ms(200);
+  CHECK(arm.at() == 0.0);
+}
+
+// 앞의 길만 취소되면 팔은 서고, 보고 있던 새 길은 선 자리에서 간다
+SRF_TEST(joint_trajectory_controller_canceling_the_old_goal_keeps_the_new_one) {
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  const auto going = client.send_goal(one_point(0.8, 1.6));
+  sleep_ms(200);
+  CarefulController::check_ms = 200;
+  const auto next = client.send_goal(one_point(0.4, 0.3));
+  sleep_ms(50);
+  going->cancel();
+  sleep_ms(80);
+  const double held = arm.at();
+  sleep_ms(50);
+  CHECK(arm.at() == held && held < 0.2);
+  CHECK(next->result(3.0).status == srf_engine::GoalStatus::Succeeded);
+  CarefulController::check_ms = 0;
+  CHECK(going->result(1.0).status == srf_engine::GoalStatus::Canceled);
+  CHECK_NEAR(0.4, arm.at(), 1e-9);
+}
+
+// 새 길을 보다가 던져도 앞의 길은 그대로 가고, 여전히 멈출 수 있다
+SRF_TEST(joint_trajectory_controller_goes_on_when_the_check_throws) {
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  const auto going = client.send_goal(one_point(0.8, 1.6));
+  sleep_ms(100);
+  CarefulController::throws = true;
+  const auto broken = client.send_goal(one_point(-0.5, 0.2));
+  CHECK(broken->result(1.0).status == srf_engine::GoalStatus::Aborted);
+  CarefulController::throws = false;
+  sleep_ms(200);
+  CHECK(going->status() == srf_engine::GoalStatus::Accepted && arm.at() > 0.1);
+  going->cancel();
+  sleep_ms(80);
+  const double held = arm.at();
+  sleep_ms(200);
+  CHECK(arm.at() == held && held < 0.3);
+}
+
+// 거의 같이 온 목표들: 늘 마지막으로 받은 것이 이긴다. 줄에서 기다리던 하나만 취소하면 그것만 안 간다
+SRF_TEST(joint_trajectory_controller_the_last_goal_wins) {
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  CarefulController::late_ms = 100;
+  const auto old = client.send_goal(one_point(-0.4, 0.02));
+  sleep_ms(30);
+  const auto last = client.send_goal(one_point(0.4, 0.02));  // 늦은 앞의 것보다 먼저 봐진다
+  CHECK(last->result(2.0).status == srf_engine::GoalStatus::Succeeded && old->result(2.0).status == srf_engine::GoalStatus::Canceled);
+  sleep_ms(100);
+  CHECK_NEAR(0.4, arm.at(), 1e-9);
+  CHECK(client.send_goal(one_point(0.0, 0.1))->result(2.0).status == srf_engine::GoalStatus::Succeeded);
+  const auto first = client.send_goal(one_point(0.8, 1.6));
+  sleep_ms(100);
+  CarefulController::check_ms = 150;
+  const auto looked_at = client.send_goal(one_point(0.5, 1.0));
+  sleep_ms(30);
+  const auto waiting = client.send_goal(one_point(-0.5, 0.2));
+  waiting->cancel();
+  CHECK(looked_at->result(3.0).status == srf_engine::GoalStatus::Succeeded && waiting->result(1.0).status == srf_engine::GoalStatus::Canceled);
+  CHECK(first->result(1.0).status == srf_engine::GoalStatus::Canceled);
+  CarefulController::check_ms = 0;
+  CHECK_NEAR(0.5, arm.at(), 1e-9);
 }
 
 // 보낸 App 이 사라지면 세울 사람이 없다: 선다. 기본은 끝까지 간다
