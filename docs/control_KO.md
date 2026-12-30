@@ -206,8 +206,8 @@ Active인 controller만 `update(time, period)`를 받는다. `time`은 노드 �
 
 | 가상 함수 | 기본 | 설명 |
 |---|---|---|
-| `refusal(goal)` | `""` | 이 goal이 가면 안 되는 까닭. 까닭을 주면 `INVALID_TRAJECTORY`와 함께 aborted로 끝난다 |
-| `stopped()` | `""` | 팔이 지금 따라갈 수 없는 까닭 (E-STOP, 토크 없음). goal이 도는 동안 계속, 새 goal에는 `refusal()`보다 먼저 묻는다. 까닭을 주면 `INVALID_GOAL`과 함께 aborted로 끝나고 팔은 그 자리를 쥔다. 없으면 그런 goal이 시간이 지나 `SUCCESSFUL`로 끝난다 |
+| `refusal(goal, start)` | `""` | 이 goal이 가면 안 되는 까닭. 까닭을 주면 `INVALID_TRAJECTORY`와 함께 aborted로 끝난다. `start`: 지금 가는 길에서 이 goal로 갈아탈 자리(`joints` 차례). 서 있는 팔이면 비어 있다. 너무 오래 걸리면 다른 `start`로 다시 묻는다 |
+| `stopped()` | `""` | 팔이 지금 따라갈 수 없는 까닭 (E-STOP, 토크 없음). goal이 도는 동안 계속, 새 goal에는 `refusal()` 앞뒤로 묻는다. 두 스레드에서 부른다. 까닭을 주면 `INVALID_GOAL`과 함께 aborted로 끝나고 팔은 그 자리를 쥔다. 없으면 그런 goal이 시간이 지나 `SUCCESSFUL`로 끝난다 |
 | `held(measured)` | `measured` | 팔이 멈출 때 서 있을 자리이자 궤적이 출발하는 자리. 모터가 목표보다 아래로 처지는 팔을 위한 것이다 |
 | `newest_only()` | `false` | 새 goal이 돌고 있는 goal의 자리를 대신한다. ros2_controllers와 같다 |
 | `needs_sender()` | `false` | goal을 보낸 App이 사라지면 goal을 취소한다 |
@@ -225,7 +225,7 @@ Active인 controller만 `update(time, period)`를 받는다. `time`은 노드 �
 - 점과 점 사이의 위치는 직선으로 보간한다. 첫 점이 0초보다 늦으면 팔은 지금 자리에서 그 점까지 그 시간 동안 간다. 0초의 첫 점은 바로 명령이 되므로 지금 자세여야 한다.
 - controller가 켜져 있지 않으면 goal을 거절한다. 빈 궤적, 빠진 관절, 개수가 맞지 않는 position, 거꾸로 가는 시간은 `INVALID_TRAJECTORY`로 끝난다.
 - **도착했는지는 보지 않는다**: 궤적 시간에 파라미터 `goal_time_tolerance`를 더한 시간이 지나면 `SUCCESSFUL`로 끝난다. goal 안의 `path_tolerance`, `goal_tolerance`, `goal_time_tolerance`는 쓰지 않는다.
-- goal은 하나씩 차례로 돈다. 새 goal은 돌고 있는 것이 끝날 때까지 기다린다. 바꾸려면 돌고 있는 것을 먼저 취소한다. `newest_only()`면 새 goal이 마지막으로 명령한 자리에서 이어받고, 앞의 것은 `INVALID_GOAL`과 함께 취소로 끝난다 (ros2_controllers는 코드는 같고 상태가 aborted다).
+- goal은 하나씩 차례로 돈다. 새 goal은 돌고 있는 것이 끝날 때까지 기다린다. 바꾸려면 돌고 있는 것을 먼저 취소한다. `newest_only()`면 `refusal()`이 새 goal을 보는 동안 돌던 goal이 그대로 간다. 받아들이면 보기 시작한 지 0.03초 뒤(오래 걸리면 더 뒤)에 `start`였던 바로 그 자리에서 멈추지 않고 이어받고, 앞의 것은 `INVALID_GOAL`과 함께 취소로 끝난다 (ros2_controllers는 코드는 같고 상태가 aborted다). 거절하면 돌던 것이 끝까지 간다. ros2_controllers와 같다. 보는 동안 둘 가운데 하나라도 취소되거나, E-STOP, 보낸 App이나 하드웨어의 끊김, 꺼짐이 오면 팔이 서고 새 goal은 가지 않는다.
 - 취소: 팔은 그 순간의 자세를 유지한다 (`held()`).
 - goal을 보낸 App이 사라져도 goal은 끝까지 간다. `needs_sender()`면 취소된다.
 - goal이 돌거나 기다리는 중에 꺼지면(`switch_controller` stop): `INVALID_GOAL`과 함께 취소로 끝난다. ros2_controllers는 코드는 같지만 상태가 aborted다.

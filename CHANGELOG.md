@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `JointTrajectoryController` with `newest_only()`: the arm no longer stands while `refusal()` looks at the next goal. With goals at 50 Hz and a collision check of some ms it stood about half of the time. The path before goes on until the new one takes over, and also when the new one is refused, as in ros2_controllers. **Breaking**: `refusal(goal, start)` gets the place where the new path begins.
+
 - `JointTrajectoryController`: a trajectory whose first point is later than 0 s made the arm jump to that point at once. It now goes there in that time, as in ros2_controllers.
 - `JointTrajectoryController`: with a `Control` run by `ControlManager`, it took the joint positions before the first `read()`, 0, as the pose to hold, and pulled the arm to zero at start. It now commands nothing and refuses goals until the hardware has been read.
 - `JointTrajectoryController`: when the hardware cannot be read (`Control::read()` returns `false`, e.g. the cable is out) the running and the waiting goals end as canceled with `INVALID_GOAL`, and new ones are refused until it is back. The trajectory used to run on without the arm, and the arm jumped to it when the cable was back. New: `Control::read_ok()`, `ControllerContext::hardware`.

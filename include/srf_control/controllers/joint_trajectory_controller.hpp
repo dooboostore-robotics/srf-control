@@ -1,6 +1,9 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -33,8 +36,9 @@ class JointTrajectoryController : public Controller {
 
  protected:
   [[nodiscard]] const std::vector<std::string>& joints() const { return joints_; }
-  // 목표가 가기 전에 한 번 (한계 · 빠르기 · 충돌 …): 빈 글이면 가고, 아니면 그 까닭으로 거절한다 (INVALID_TRAJECTORY)
-  [[nodiscard]] virtual std::string refusal(const srf_engine::msgs::control::FollowJointTrajectoryGoal& /*goal*/) const { return {}; }
+  // 목표가 가기 전에 (한계 · 빠르기 · 충돌 …): 빈 글이면 가고, 아니면 그 까닭으로 거절한다 (INVALID_TRAJECTORY). 앞의 길은 그동안에도, 거절된 뒤에도 그대로 간다
+  //   start: 가던 팔이면 앞의 길에서 떨어져 나와 이 길을 시작할 자리, joints() 차례. 서 있는 팔이면 비어 있다. 늦으면 다른 start 로 다시 묻는다
+  [[nodiscard]] virtual std::string refusal(const srf_engine::msgs::control::FollowJointTrajectoryGoal& /*goal*/, const std::vector<double>& /*start*/) const { return {}; }
   // 가는 동안 자꾸, 새 목표에는 refusal() 보다 먼저: 팔이 따라갈 수 없는 까닭 (E-STOP, 토크 없음). 글이 있으면 그 까닭으로 aborted. 없으면 안 움직인 팔의 목표가 시간이 지나 성공으로 끝난다
   [[nodiscard]] virtual std::string stopped() const { return {}; }
   // 지금 세우면 쥘 자리, joints() 차례. 첫 점까지의 길도 여기서 시작한다. 무게로 처지는 팔은 명령한 자리를 준다: 잰 자리를 쥐면 한 번 더 처진다
@@ -50,17 +54,23 @@ class JointTrajectoryController : public Controller {
     std::vector<double> times;
     std::vector<std::vector<double>> positions;  // [joint][point]
     double duration = 0.0;
-  };
+    double start = 0.0;    // 시계의 시각
+    std::uint64_t id = 0;  // 몇 번째로 받아들인 길인가
 
-  [[nodiscard]] bool set_trajectory(const srf_engine::msgs::control::FollowJointTrajectoryGoal& goal,
-                                    std::string& error);
-  [[nodiscard]] std::vector<double> sample(double elapsed) const;
-  void apply_hold();
+    [[nodiscard]] std::vector<double> at(double time) const;
+    void begin(double when, const std::vector<double>& from);  // 첫 점이 나중이면 거기까지도 길이다: from 에서 고르게
+  };
+  enum class Taken { Yes, Refused, Standing, Canceled, Lost };
+
+  [[nodiscard]] bool read(const srf_engine::msgs::control::FollowJointTrajectoryGoal& goal, Trajectory& out, std::string& error) const;
+  // 새 길을 보고 앞의 길에 잇는다. 보는 동안 앞의 길은 그대로 간다. 본 그대로의 자리와 때에서만 이어지고, 그새 팔이 섰거나 때를 놓쳤으면 다시 본다
+  [[nodiscard]] Taken take(Handle& handle, const std::atomic<bool>& gone, std::uint64_t& id, std::string& error);
+  bool apply_hold(std::uint64_t only = 0);  // only: 가장 새 길이 이것일 때만. 아니면 false
   void write_command(double time, const std::vector<double>& values);  // command interface 또는 command_topic
   void publish_state(double time, const std::vector<double>& desired,
                      const std::vector<double>& actual, bool force);
   srf_engine::msgs::control::FollowJointTrajectoryResult execute(Handle& handle);
-  srf_engine::msgs::control::FollowJointTrajectoryResult replaced(Handle& handle);  // 새 목표가 왔다
+  static srf_engine::msgs::control::FollowJointTrajectoryResult replaced(Handle& handle);  // 새 목표가 대신한다
 
   std::vector<std::string> joints_;
   std::vector<std::shared_ptr<device::CommandInterface>> commands_;
@@ -71,16 +81,18 @@ class JointTrajectoryController : public Controller {
   srf_engine::Parameter<double> goal_time_tolerance_;
 
   mutable std::mutex mutex_;
-  Trajectory trajectory_;
-  double start_time_ = 0.0;
+  std::condition_variable changed_;   // newest_ 가 바뀌었다
+  std::deque<Trajectory> path_;       // 앞의 것이 가는 길, 뒤의 것은 제 start 에 이어받는다. 비면 hold_ 를 쥔다
+  std::uint64_t newest_ = 0;          // 마지막으로 받아들인 길
+  std::uint64_t finished_ = 0;        // 마지막으로 끝까지 간 길
+  std::uint64_t holds_ = 0, lost_ = 0;  // 길을 버리고 선 횟수 · 그 가운데 꺼지거나 끊겨서
+  Handle* newcomer_ = nullptr;        // 지금 보고 있는 목표: 이것을 취소해도 앞의 길이 바로 선다
+  std::mutex checking_;               // 새 길은 하나씩 본다. mutex_ 보다 먼저 쥔다
   std::vector<double> actual_;
   std::vector<double> desired_;
   std::vector<double> hold_;  // 궤적이 없을 때 유지할 목표 (측정값이 아니라 마지막 목표)
   std::atomic<bool> active_{false};
   std::atomic<bool> hardware_ok_{false};  // 지난 update() 때 장치를 읽고 있었나. 아니면 목표를 받지 않는다
-  std::atomic<bool> running_{false};
-  std::atomic<bool> done_{false};
-  std::atomic<double> progress_{0.0};
   double last_state_time_ = -1e18;
 
   std::unique_ptr<srf_engine::ActionServer<srf_engine::msgs::control::FollowJointTrajectoryGoal,

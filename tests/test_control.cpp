@@ -345,13 +345,19 @@ using TrajectoryClient = srf_engine::ActionClient<FollowJointTrajectoryGoal, srf
 // 사람 곁의 팔: 앱이 물려받아 바꾸는 것 전부
 class CarefulController final : public srf_control::JointTrajectoryController {
  protected:
-  std::string refusal(const FollowJointTrajectoryGoal& goal) const override { return goal.trajectory.points.at(0).positions.at(0) > 0.9 ? "too far for " + joints().at(0) : std::string(); }
+  std::string refusal(const FollowJointTrajectoryGoal& goal, const std::vector<double>& start) const override {
+    std::this_thread::sleep_for(std::chrono::milliseconds(check_ms));
+    starts_at = start.empty() ? -1.0 : start.at(0);
+    return goal.trajectory.points.at(0).positions.at(0) > 0.9 ? "too far for " + joints().at(0) : std::string();
+  }
   std::string stopped() const override { return halted ? "halted" : ""; }
   bool newest_only() const override { return true; }
   bool needs_sender() const override { return true; }
 
  public:
   static inline std::atomic<bool> halted{false};
+  static inline std::atomic<int> check_ms{0};        // 충돌을 보는 데 걸리는 시간
+  static inline std::atomic<double> starts_at{0.0};  // 마지막으로 본 길이 시작하는 자리. -1: 서 있는 팔
 };
 
 template <class Trajectory>
@@ -473,13 +479,88 @@ SRF_TEST(joint_trajectory_controller_newest_goal_takes_over) {
   const double stopped = arm.at();
   sleep_ms(300);
   CHECK(arm.at() == stopped && std::abs(stopped - moving) < 0.03);
-  // 새 목표가 거절되면 선다: 앞의 것도 이미 끝났다
-  const auto going = client.send_goal(one_point(0.0, 2.0));
+}
+
+// 새 목표가 거절되면 앞의 길을 끝까지 간다 (ros2_controllers 는 받기 전에 거절해서 앞의 것이 그대로다)
+SRF_TEST(joint_trajectory_controller_goes_on_when_the_new_goal_is_refused) {
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  const auto going = client.send_goal(one_point(0.5, 0.6));
   sleep_ms(200);
   CHECK(client.send_goal(one_point(1.0, 0.1))->result(1.0).status == srf_engine::GoalStatus::Aborted);
-  const double held = arm.at();
+  CHECK(client.send_goal(one_point(0.3, 0.1, "nobody"))->result(1.0).status == srf_engine::GoalStatus::Aborted);
+  CHECK(going->result(1.0).status == srf_engine::GoalStatus::Succeeded);
+  CHECK_NEAR(0.5, arm.at(), 1e-9);
+}
+
+// 새 길을 보는 동안에도 앞의 길을 간다: 목표가 쉼 없이 와도 가다 서다 하지 않고, 새 길은 본 그 자리에서 이어진다
+SRF_TEST(joint_trajectory_controller_does_not_stop_to_check_the_next_goal) {
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  std::vector<decltype(client.send_goal({}))> steps;
+  CarefulController::check_ms = 12;
+  int still = 0, ticks = 0;
+  double before = 0.0, jump = 0.0;
+  for (int i = 0; i < 60; ++i) {  // 50 Hz 로 0.5 rad/s: 늘 0.2 s 앞을 시킨다
+    steps.push_back(client.send_goal(one_point(0.01 * i + 0.1, 0.2)));
+    for (int k = 0; k < 2; ++k, before = arm.at()) {
+      sleep_ms(10);
+      if (i > 10) ++ticks, still += arm.at() - before < 1e-4 ? 1 : 0;
+      jump = std::max(jump, std::abs(arm.at() - before));
+    }
+  }
+  CarefulController::check_ms = 0;
+  CHECK(steps.back()->result(2.0).status == srf_engine::GoalStatus::Succeeded);
+  CHECK_NEAR(0.69, arm.at(), 1e-9);
+  if (!(still < ticks / 5 && jump < 0.03)) std::fprintf(stderr, "still %d of %d, jump %.3f\n", still, ticks, jump);
+  CHECK(still < ticks / 5 && jump < 0.03);  // 이 시계와 제어 루프가 어긋나 몇 번은 두 번 같은 것을 본다
+
+  // 오래 걸려 때를 놓치면 더 뒤의 자리로 다시 본다
+  CHECK(client.send_goal(one_point(0.0, 0.3))->result(2.0).status == srf_engine::GoalStatus::Succeeded);
+  const auto first = client.send_goal(one_point(0.8, 1.6));  // 0.5 rad/s
   sleep_ms(200);
-  CHECK(going->result(1.0).status == srf_engine::GoalStatus::Canceled && arm.at() == held && held > 0.1);
+  CarefulController::check_ms = 60;
+  const auto second = client.send_goal(one_point(0.0, 1.0));
+  double top = 0.0;
+  while (second->status() == srf_engine::GoalStatus::Accepted) top = std::max(top, arm.at()), sleep_ms(2);
+  CarefulController::check_ms = 0;
+  CHECK(first->result(1.0).status == srf_engine::GoalStatus::Canceled && second->status() == srf_engine::GoalStatus::Succeeded);
+  if (!(std::abs(top - CarefulController::starts_at) < 0.011)) std::fprintf(stderr, "top %.3f, checked %.3f\n", top, CarefulController::starts_at.load());
+  CHECK(std::abs(top - CarefulController::starts_at) < 0.011);  // 제어 주기 하나 (5 mrad) 와 재는 틈
+}
+
+// 새 길을 보는 동안 온 멈춤도 바로 듣는다. 보고 있던 길은 그 뒤에 가지 않는다
+SRF_TEST(joint_trajectory_controller_hears_a_stop_while_it_checks) {
+  using Status = srf_engine::GoalStatus;
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  const auto stopped_by = [&](const char* what, auto stop, auto after) {
+    CHECK(client.send_goal(one_point(0.0, 0.1))->result(2.0).status == Status::Succeeded);
+    const auto going = client.send_goal(one_point(0.8, 1.6));
+    sleep_ms(200);
+    CarefulController::check_ms = 300;
+    const auto next = client.send_goal(one_point(-0.5, 0.2));
+    sleep_ms(50);
+    const double then = arm.at();
+    stop(*next);
+    sleep_ms(80);
+    const double held = arm.at();
+    sleep_ms(600);
+    const bool ok = std::abs(held - then) < 0.05 && arm.at() == held && going->status() != Status::Succeeded && next->status() != Status::Succeeded && next->status() != Status::Accepted;
+    if (!ok) std::fprintf(stderr, "%s: %.3f, held %.3f, later %.3f, %d %d\n", what, then, held, arm.at(), static_cast<int>(going->status()), static_cast<int>(next->status()));
+    CHECK(ok);
+    CarefulController::check_ms = 0;
+    after();
+    sleep_ms(100);
+    CHECK(arm.at() == held);
+  };
+  const auto nothing = [] {};
+  stopped_by("cancel all", [&](auto&) { client.cancel_all_goals(); }, nothing);
+  stopped_by("cancel the new one", [](auto& next) { next.cancel(); }, nothing);
+  stopped_by("halted", [](auto&) { CarefulController::halted = true; }, [] { CarefulController::halted = false; });
+  stopped_by("hardware", [&](auto&) { arm.hardware->fail_read = true; }, [&] { arm.hardware->fail_read = false; });
+  stopped_by("hardware for a moment", [&](auto&) { arm.hardware->fail_read = true, sleep_ms(30), arm.hardware->fail_read = false; }, nothing);
+  stopped_by("deactivated", [&](auto&) { CHECK(arm.manager->switch_controller({}, {"arm"}, 1)); }, [&] { CHECK(arm.manager->switch_controller({"arm"}, {}, 1)); });
 }
 
 // 무게로 처진 팔: 모터 하나가 잠깐 조용했다 돌아올 때 잰 자리를 쥐면 그때마다 한 번 더 처진다
@@ -497,7 +578,7 @@ SRF_TEST(joint_trajectory_controller_holds_what_the_app_holds_when_the_hardware_
 
 // 보낸 App 이 사라지면 세울 사람이 없다: 선다. 기본은 끝까지 간다
 SRF_TEST(joint_trajectory_controller_stops_when_its_sender_is_gone) {
-  const auto left_alone = [](auto& arm) {
+  const auto left_alone = [](auto& arm, bool then = false) {  // then: 새 길을 보고 있는 동안 사라진다
     srf_engine::Context::Options there;
     there.name = there.network.name = "sender";
     there.network.security = false, there.network.add_server("127.0.0.1", arm.context.peer_network()->port());
@@ -507,6 +588,7 @@ SRF_TEST(joint_trajectory_controller_stops_when_its_sender_is_gone) {
       CHECK(wait_until([&] { return !sender.services().owners("arm/follow_joint_trajectory/send_goal").empty(); }));
       CHECK(client.send_goal(one_point(0.8, 1.0))->accepted());
       sleep_ms(300);
+      if (then) CHECK(client.send_goal(one_point(-0.5, 0.2))->accepted()), sleep_ms(30);
     }
     const double gone_at = arm.at();
     sleep_ms(1200);
@@ -517,6 +599,11 @@ SRF_TEST(joint_trajectory_controller_stops_when_its_sender_is_gone) {
   OneJoint<CarefulController> careful(here);
   const auto [gone, end] = left_alone(careful);
   CHECK(gone > 0.05 && gone < 0.6 && end < gone + 0.1);
+  OneJoint<CarefulController> checking(here);
+  CarefulController::check_ms = 400;  // 첫 길도 이만큼 늦게 떠난다
+  const auto [left, last] = left_alone(checking, true);
+  CarefulController::check_ms = 0;
+  CHECK(last > left - 0.01 && last < left + 0.1);
   OneJoint<srf_control::JointTrajectoryController> plain(here);
   CHECK_NEAR(0.8, left_alone(plain).second, 1e-9);
 }

@@ -206,8 +206,8 @@ An app can derive from it, register its class under `joint_trajectory_controller
 
 | Virtual function | Default | Description |
 |---|---|---|
-| `refusal(goal)` | `""` | Why this goal must not run. A reason ends it as aborted with `INVALID_TRAJECTORY` |
-| `stopped()` | `""` | Why the arm cannot follow now (E-STOP, no torque). Asked all the time while a goal runs, and before `refusal()`. A reason ends the goal as aborted with `INVALID_GOAL`, and the arm holds. Without it that goal ends as `SUCCESSFUL` when its time is over |
+| `refusal(goal, start)` | `""` | Why this goal must not run. A reason ends it as aborted with `INVALID_TRAJECTORY`. `start`: where the goal leaves the path that the arm is on now (order of `joints`); empty when the arm stands. Asked again with another `start` when it took too long |
+| `stopped()` | `""` | Why the arm cannot follow now (E-STOP, no torque). Asked all the time while a goal runs, and before and after `refusal()`. Called from two threads. A reason ends the goal as aborted with `INVALID_GOAL`, and the arm holds. Without it that goal ends as `SUCCESSFUL` when its time is over |
 | `held(measured)` | `measured` | Where to stand when the arm stops, and where a trajectory starts from. For motors that hang below their target |
 | `newest_only()` | `false` | A new goal takes the place of the running one, as in ros2_controllers |
 | `needs_sender()` | `false` | The goal is canceled when the App that sent it is gone |
@@ -225,7 +225,7 @@ An app can derive from it, register its class under `joint_trajectory_controller
 - Positions are interpolated linearly between the points. When the first point is later than 0 s, the arm goes from where it is to that point in that time. A first point at 0 s is commanded at once, so it must be the current position.
 - A goal is refused while the controller is not active. An empty trajectory, a missing joint, a wrong number of positions or a time that goes back ends with `INVALID_TRAJECTORY`.
 - **Arrival is not checked**: the action ends with `SUCCESSFUL` when the duration plus the parameter `goal_time_tolerance` has passed. `path_tolerance`, `goal_tolerance` and `goal_time_tolerance` in the goal are not used.
-- Goals run one after another: a new goal waits until the running one has ended. Cancel the running one first to replace it. With `newest_only()` the new goal takes over from the position commanded last, and the one before ends as canceled with `INVALID_GOAL` (ros2_controllers: the same code, status aborted).
+- Goals run one after another: a new goal waits until the running one has ended. Cancel the running one first to replace it. With `newest_only()` the running goal goes on while `refusal()` looks at the new one. Accepted: the new one takes over without a stop, 0.03 s after the look began (later when the look takes longer), exactly where `start` was, and the one before ends as canceled with `INVALID_GOAL` (ros2_controllers: the same code, status aborted). Refused: the running one goes on to its end, as in ros2_controllers. A cancel of either of the two, an E-STOP, a lost sender, a lost hardware or a deactivation during the look stops the arm, and the new one does not run.
 - Cancel: the arm holds the position it has at that moment (`held()`).
 - When the App that sent the goal is gone, the goal goes on to its end. With `needs_sender()` it is canceled.
 - Deactivated (`switch_controller` stop) with goals running or waiting: they end as canceled with `INVALID_GOAL`. ros2_controllers gives the same code, but the status aborted.
