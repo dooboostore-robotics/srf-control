@@ -38,6 +38,7 @@ class JointTrajectoryController : public Controller {
   [[nodiscard]] const std::vector<std::string>& joints() const { return joints_; }
   // 목표가 가기 전에 (한계 · 빠르기 · 충돌 …): 빈 글이면 가고, 아니면 그 까닭으로 거절한다 (INVALID_TRAJECTORY). 앞의 길은 그동안에도, 거절된 뒤에도 그대로 간다
   //   start: 가던 팔이면 앞의 길에서 떨어져 나와 이 길을 시작할 자리, joints() 차례. 서 있는 팔이면 비어 있다. 늦으면 다른 start 로 다시 묻는다
+  //   goal: header.stamp 가 지난 시각이면 이미 지난 점은 빠져 있고, 시간은 이 길이 떠나는 때부터다
   [[nodiscard]] virtual std::string refusal(const srf_engine::msgs::control::FollowJointTrajectoryGoal& /*goal*/, const std::vector<double>& /*start*/) const { return {}; }
   // 가는 동안 자꾸, 새 목표에는 refusal() 보다 먼저: 팔이 따라갈 수 없는 까닭 (E-STOP, 토크 없음). 글이 있으면 그 까닭으로 aborted. 없으면 안 움직인 팔의 목표가 시간이 지나 성공으로 끝난다
   [[nodiscard]] virtual std::string stopped() const { return {}; }

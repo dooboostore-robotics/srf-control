@@ -128,6 +128,10 @@ void JointTrajectoryController::write_command(double time, const std::vector<dou
 
 bool JointTrajectoryController::read(const srf_engine::msgs::control::FollowJointTrajectoryGoal& goal, Trajectory& trajectory, std::string& error) const {
   const auto& message = goal.trajectory;
+  if (!std::isfinite(message.header.stamp) || message.header.stamp < 0.0) {
+    error = "header.stamp is not a time";
+    return false;
+  }
   if (message.points.empty() || message.joint_names.empty()) {
     error = "빈 궤적";
     return false;
@@ -142,6 +146,7 @@ bool JointTrajectoryController::read(const srf_engine::msgs::control::FollowJoin
     }
     source_index.push_back(static_cast<std::size_t>(std::distance(message.joint_names.begin(), found)));
   }
+  trajectory.times.clear();
   trajectory.times.reserve(message.points.size());
   trajectory.positions.assign(joints_.size(), {});
   double previous = 0.0;
@@ -231,7 +236,7 @@ void JointTrajectoryController::update(double time, double period) {
       hold_ = held(actual_);
     }
     hardware_ok_.store(ok);
-    if (path_.empty()) {
+    if (path_.empty() || path_.front().start > time) {  // 뒤: 서 있던 팔이 떠날 때를 기다린다
       // 궤적이 없을 때는 hold_ 위치를 유지한다. 측정값(actual)을 계속 목표로 넣으면
       // 중력으로 처진 위치가 곧 새 목표가 되어 조금씩 내려앉는다(래칫).
       // hold_는 활성화/취소 시 현재 위치, 궤적 완료 시 마지막 궤적 목표로 갱신된다.
@@ -293,9 +298,7 @@ srf_engine::msgs::control::FollowJointTrajectoryResult JointTrajectoryController
 JointTrajectoryController::Taken JointTrajectoryController::take(Handle& handle, const std::atomic<bool>& gone, std::string& error) {
   constexpr double kAhead = 0.03;  // s: 가던 팔은 이만큼 뒤의 자리에서 잇는다. 그 안에 다 봐야 한다
   const auto& clock = *context().node;
-  Trajectory path;
-  std::string unreadable;
-  const bool readable = read(handle.goal(), path, unreadable);
+  const double stamp = handle.goal().trajectory.header.stamp;  // ros2_controllers: 0 이면 지금, 앞날이면 그때까지 앞의 길을 간다
   std::uint64_t holds = 0, lost = 0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -307,20 +310,30 @@ JointTrajectoryController::Taken JointTrajectoryController::take(Handle& handle,
     std::vector<double> start;
     double when = clock.now();
     const double began = when;
+    if (stamp != 0.0) when = std::max(when + ahead, stamp);  // 서 있던 팔도 정한 때에 떠난다
     {
       std::lock_guard<std::mutex> lock(mutex_);
       holds = holds_;
       if (!path_.empty()) {
-        when += ahead;
+        when = stamp != 0.0 ? when : when + ahead;
         const auto next = std::find_if(path_.rbegin(), path_.rend(), [when](const Trajectory& one) { return one.start <= when; });
         start = (next == path_.rend() ? path_.front() : *next).at(when);
       }
     }
-    if (error = refusal(handle.goal(), start); !error.empty()) return Taken::Refused;
-    if (!readable) {
-      error = unreadable;
-      return Taken::Refused;
+    auto goal = handle.goal();
+    auto& points = goal.trajectory.points;
+    if (const double past = when - stamp; stamp != 0.0 && past > 0.0 && !points.empty()) {  // 늦게 온 길: 지난 점은 건너뛴다
+      std::erase_if(points, [past](const auto& point) { return point.time_from_start < past; });
+      if (points.empty()) {
+        error = "the trajectory ends in the past";
+        return Taken::Refused;
+      }
+      for (auto& point : points) point.time_from_start -= past;
+      goal.trajectory.header.stamp = when;
     }
+    if (error = refusal(goal, start); !error.empty()) return Taken::Refused;
+    Trajectory path;
+    if (!read(goal, path, error)) return Taken::Refused;
     if (error = stopped(); !error.empty()) return Taken::Standing;  // 보는 동안 섰다
     std::lock_guard<std::mutex> lock(mutex_);
     if (handle.is_cancel_requested() || gone.load()) return Taken::Canceled;
@@ -330,11 +343,11 @@ JointTrajectoryController::Taken JointTrajectoryController::take(Handle& handle,
     }
     if (handle.order() < newest_) return Taken::Older;
     const double now = clock.now();
-    if (holds_ != holds || (!start.empty() && now >= when)) {  // 본 자리에서 시작할 수 없다
+    if (holds_ != holds || ((!start.empty() || stamp != 0.0) && now >= when)) {  // 본 자리에서 시작할 수 없다
       ahead = std::max(ahead, 2.0 * (now - began));
       continue;
     }
-    path.begin(start.empty() ? now : when, start.empty() ? held(actual_) : start);
+    path.begin(start.empty() && stamp == 0.0 ? now : when, start.empty() ? held(actual_) : start);
     path.id = newest_ = handle.order();
     std::erase_if(path_, [&path](const Trajectory& one) { return one.start >= path.start; });
     path_.push_back(std::move(path));

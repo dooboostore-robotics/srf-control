@@ -250,7 +250,7 @@ SRF_TEST(control_manager_jsb_jtc_and_switch) {
                               srf_engine::msgs::control::FollowJointTrajectoryResult>
       client(context, "joint_trajectory_controller/follow_joint_trajectory");
   srf_engine::msgs::control::FollowJointTrajectoryGoal goal;
-  goal.trajectory.header = srf_engine::msgs::Header{context.now(), "base_link"};
+  goal.trajectory.header.frame_id = "base_link";  // stamp 0: 여러 번 보낸다
   goal.trajectory.joint_names = {"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
   for (int index = 0; index <= 4; ++index) {
     srf_engine::msgs::control::JointTrajectoryPoint point;
@@ -534,6 +534,66 @@ SRF_TEST(joint_trajectory_controller_does_not_stop_to_check_the_next_goal) {
   CHECK(first->result(1.0).status == srf_engine::GoalStatus::Canceled && second->status() == srf_engine::GoalStatus::Succeeded);
   if (!(std::abs(top - CarefulController::starts_at) < 0.011)) std::fprintf(stderr, "top %.3f, checked %.3f\n", top, CarefulController::starts_at.load());
   CHECK(std::abs(top - CarefulController::starts_at) < 0.011);  // 제어 주기 하나 (5 mrad) 와 재는 틈
+}
+
+// header.stamp: 그 시각에 떠난다. 그때까지 앞의 길을 가고, 지난 시각이면 이미 지난 점은 건너뛴다 (ros2_controllers)
+SRF_TEST(joint_trajectory_controller_starts_at_the_stamp) {
+  OneJoint<CarefulController> arm;
+  TrajectoryClient client(arm.context, "arm/follow_joint_trajectory");
+  const auto at = [&](FollowJointTrajectoryGoal goal, double when) {
+    goal.trajectory.header.stamp = when;
+    return goal;
+  };
+  // 서 있던 팔: 보는 시간이 걸려도 정한 때에 떠난다
+  CarefulController::check_ms = 60;
+  const double leaves = arm.context.now() + 0.4;
+  const auto first = client.send_goal(at(one_point(0.8, 1.6), leaves));  // 0.5 rad/s
+  while (arm.context.now() < leaves - 0.02) CHECK_NEAR(0.0, arm.at(), 1e-9), sleep_ms(5);
+  sleep_ms(420);
+  double t = arm.context.now() - leaves;
+  CHECK(std::abs(arm.at() - 0.5 * t) < 0.04);
+  // 가던 팔: 그때까지 앞의 길을 그대로 가다가 이어받는다
+  const double turns = arm.context.now() + 0.4;
+  const auto second = client.send_goal(at(one_point(0.0, 1.0), turns));
+  while (arm.context.now() < turns - 0.03) t = arm.context.now() - leaves, CHECK(std::abs(arm.at() - 0.5 * t) < 0.04), sleep_ms(5);
+  CHECK(second->result(3.0).status == srf_engine::GoalStatus::Succeeded);
+  CHECK(first->result(1.0).status == srf_engine::GoalStatus::Canceled);
+  CHECK(std::abs(arm.context.now() - turns - 1.0) < 0.15);
+  CHECK_NEAR(0.0, arm.at(), 1e-9);
+  // 늦게 온 길: 지난 점 (0.9) 은 건너뛰고 남은 것만
+  auto late = one_point(0.9, 0.2);
+  late.trajectory.points.push_back({{0.4}, {}, {}, {}, 1.0});
+  double top = 0.0;
+  const double began = arm.context.now();
+  const auto third = client.send_goal(at(late, began - 0.5));
+  while (third->status() == srf_engine::GoalStatus::Accepted) top = std::max(top, arm.at()), sleep_ms(2);
+  CHECK(third->status() == srf_engine::GoalStatus::Succeeded);
+  CHECK(arm.context.now() - began < 0.7);
+  CHECK_NEAR(0.4, top, 1e-9);
+  // 다 지난 길은 거절되고, 가던 길은 그대로 간다
+  const auto going = client.send_goal(one_point(0.0, 0.8));
+  sleep_ms(200);
+  CHECK_EQ(std::string("-1 the trajectory ends in the past").substr(3), said(client.send_goal(at(one_point(0.3, 0.1), began))->result(1.0)).substr(3));
+  CHECK(going->result(2.0).status == srf_engine::GoalStatus::Succeeded);
+  // 떠나기 전에 취소하거나 멈추면 가지 않는다. 떠나기 전에 온 새 목표가 이긴다
+  const auto never = client.send_goal(at(one_point(0.5, 0.2), arm.context.now() + 0.4));
+  sleep_ms(150);
+  never->cancel();
+  CHECK(never->result(1.0).status == srf_engine::GoalStatus::Canceled);
+  const auto halted = client.send_goal(at(one_point(0.5, 0.2), arm.context.now() + 0.4));
+  sleep_ms(150);
+  CarefulController::halted = true;
+  CHECK(halted->result(1.0).status == srf_engine::GoalStatus::Aborted);
+  CarefulController::halted = false;
+  sleep_ms(400);
+  CHECK_NEAR(0.0, arm.at(), 1e-9);
+  const auto waits = client.send_goal(at(one_point(0.5, 0.2), arm.context.now() + 0.6));
+  sleep_ms(150);
+  CHECK(client.send_goal(one_point(-0.2, 0.2))->result(2.0).status == srf_engine::GoalStatus::Succeeded);
+  CHECK(waits->result(1.0).status == srf_engine::GoalStatus::Canceled);
+  sleep_ms(500);
+  CHECK_NEAR(-0.2, arm.at(), 1e-9);
+  CarefulController::check_ms = 0;
 }
 
 // 새 길을 보는 동안 온 멈춤도 바로 듣는다. 보고 있던 길은 그 뒤에 가지 않는다
